@@ -16,6 +16,7 @@ import { WORD_DELETION_DENIED } from './deletion-permissions';
 import {
   actionWords,
   DictionaryAction,
+  DictionaryPlanError,
   DictionarySnapshot,
   dictionarySnapshot,
   inspectDictionaryRecord,
@@ -193,54 +194,27 @@ export class DictionaryService {
               before.find((row) => row.word === word),
             ).version
         )
-          throw new DictionaryContentError(
+          throw new DictionaryPlanError(
             `Запись «${word}» не проверена или изменилась после чтения. Ничего не изменено; повтори просьбу, чтобы я перечитал словарь.`,
+            `Запись «${word}» не прочитана через inspect_dictionary_records или изменилась после чтения.`,
           );
       }
       const service = new DictionaryService(repo);
       for (let index = 0; index < actions.length; index++) {
         const action = actions[index];
-        const row = await repo.findOneBy({ word: action.word });
-        if (action.type !== 'add_word' && !row)
-          throw new DictionaryContentError(
-            `Не нашёл запись «${action.word}». Ничего не изменено.`,
-          );
-        if (action.type === 'add_word') {
-          const saved = await service.upsertWord({
-            ...action,
-            addedBy: actor.username,
-          });
-          if (saved.word.word !== action.word)
-            throw new DictionaryContentError(
-              `Уточни написание: «${action.word}» совпадает с другой записью. Ничего не изменено.`,
-            );
-        } else if (action.type === 'keep_word') {
-          // A checked, explicitly unchanged item still participates in batch coverage.
-          assertEditableWord(row);
-        } else if (action.type === 'update_word') {
-          const updated = await service.updateWord({
-            oldWord: action.word,
-            newWord: action.newWord,
-            translation: action.translation,
-            partOfSpeech: action.partOfSpeech,
-            updatedBy: actor.username,
-            userId: actor.userId,
-          });
+        try {
+          await this.applyAction(service, repo, action, actor, index);
+        } catch (error) {
           if (
-            !updated.word ||
-            !['updated', 'merged'].includes(updated.status) ||
-            updated.word.word !== (action.newWord ?? action.word)
+            !(error instanceof DictionaryContentError) ||
+            error instanceof DictionaryPlanError
           )
-            throw new DictionaryContentError(
-              `Не удалось однозначно исправить «${action.word}». Ничего не изменено.`,
-            );
-        } else if (action.type === 'delete_word') {
-          await service.deleteWords([action.word]);
-        } else {
-          await new DictionaryEditor(repo).apply(action, {
-            ...actor,
-            operationIndex: index,
-          });
+            throw error;
+          const reason = error.message.replace(/\s*Ничего не изменено\.$/, '');
+          throw new DictionaryPlanError(
+            `${action.sourceItem ? `Пункт ${action.sourceItem} («${action.word}»)` : `«${action.word}»`}: ${reason}`,
+            `Операция №${index + 1} ${JSON.stringify(action)} не выполнена: ${error.message}`,
+          );
         }
       }
       const after = await repo.find({
@@ -259,6 +233,59 @@ export class DictionaryService {
     });
     this.invalidateCache();
     return result;
+  }
+
+  private async applyAction(
+    service: DictionaryService,
+    repo: Repository<Word>,
+    action: DictionaryAction,
+    actor: DictionaryActor,
+    index: number,
+  ) {
+    // An item skipped as doubtful changes nothing; the reply lists it.
+    if (action.type === 'keep_word' && action.reason) return;
+    const row = await repo.findOneBy({ word: action.word });
+    if (action.type !== 'add_word' && !row)
+      throw new DictionaryContentError(
+        `Не нашёл запись «${action.word}». Ничего не изменено.`,
+      );
+    if (action.type === 'add_word') {
+      const saved = await service.upsertWord({
+        ...action,
+        addedBy: actor.username,
+      });
+      if (saved.word.word !== action.word)
+        throw new DictionaryContentError(
+          `Уточни написание: «${action.word}» совпадает с другой записью. Ничего не изменено.`,
+        );
+    } else if (action.type === 'keep_word') {
+      // A checked, explicitly unchanged item still participates in batch coverage.
+      assertEditableWord(row);
+    } else if (action.type === 'update_word') {
+      const updated = await service.updateWord({
+        oldWord: action.word,
+        newWord: action.newWord,
+        translation: action.translation,
+        partOfSpeech: action.partOfSpeech,
+        updatedBy: actor.username,
+        userId: actor.userId,
+      });
+      if (
+        !updated.word ||
+        !['updated', 'merged'].includes(updated.status) ||
+        updated.word.word !== (action.newWord ?? action.word)
+      )
+        throw new DictionaryContentError(
+          `Не удалось однозначно исправить «${action.word}». Ничего не изменено.`,
+        );
+    } else if (action.type === 'delete_word') {
+      await service.deleteWords([action.word]);
+    } else {
+      await new DictionaryEditor(repo).apply(action, {
+        ...actor,
+        operationIndex: index,
+      });
+    }
   }
 
   invalidateCache() {

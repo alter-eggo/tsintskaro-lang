@@ -19,7 +19,7 @@ export type DictionaryAction = (
       partOfSpeech?: string;
     }
   | { type: 'delete_word'; word: string }
-  | { type: 'keep_word'; word: string }
+  | { type: 'keep_word'; word: string; reason?: string }
 ) & { sourceItem?: number };
 
 type Field = {
@@ -40,7 +40,7 @@ const definitions: Record<DictionaryAction['type'], Record<string, Field>> = {
     partOfSpeech: optionalText,
   },
   delete_word: { word: text },
-  keep_word: { word: text },
+  keep_word: { word: text, reason: optionalText },
   move_example: {
     word: text,
     target: text,
@@ -68,6 +68,20 @@ const definitions: Record<DictionaryAction['type'], Record<string, Field>> = {
 for (const fields of Object.values(definitions))
   fields.sourceItem = { type: 'integer', optional: true };
 
+/**
+ * The plan itself is wrong (an operation does not fit the dictionary, or a
+ * record changed after it was read). Nothing was saved; `detail` tells the
+ * model which operation to correct.
+ */
+export class DictionaryPlanError extends DictionaryContentError {
+  constructor(
+    message: string,
+    readonly detail: string,
+  ) {
+    super(message);
+  }
+}
+
 /** Never apply just the model's understood subset of a numbered request. */
 export function assertRequestCoverage(
   actions: DictionaryAction[],
@@ -93,9 +107,11 @@ export const DICTIONARY_ACTIONS_SCHEMA = {
       description:
         type === 'move_example'
           ? 'Перенести запись в примеры. Если редакторский комментарий исправляет перевод выражения, обязательно передай исправленный перевод в translation; null оставляет старый перевод. sense — номер значения основной записи.'
-          : type === 'set_sense'
-            ? 'Добавить или изменить только одно значение. Простой старый перевод уже является значением 1: сохраняется автоматически, его заново создавать не нужно. Для следующего нового значения createSense=true.'
-            : `Операция ${type}. Меняй только явно запрошенные поля.`,
+          : type === 'keep_word'
+            ? 'Пункт без изменений. reason заполняй только для пункта, пропущенного из-за сомнения по разрешению редактора: коротко, что неясно; иначе null.'
+            : type === 'set_sense'
+              ? 'Добавить или изменить только одно значение. Простой старый перевод уже является значением 1: сохраняется автоматически, его заново создавать не нужно. Для следующего нового значения createSense=true.'
+              : `Операция ${type}. Меняй только явно запрошенные поля.`,
       additionalProperties: false,
       properties: {
         type: { type: 'string', enum: [type] },

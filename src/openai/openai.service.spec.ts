@@ -558,6 +558,176 @@ describe('OpenaiService requests', () => {
     );
   });
 
+  it('returns a rejected operation to the model and saves its corrected plan', async () => {
+    const { service, respond } = makeService();
+    const inspect = {
+      ...response(''),
+      output: [
+        {
+          type: 'function_call',
+          name: 'inspect_dictionary_records',
+          call_id: 'inspect',
+          arguments: JSON.stringify({ words: ['айте', 'айте иях'] }),
+        },
+      ],
+    };
+    const wrong = [
+      { type: 'keep_word', word: 'айте', sourceItem: 1 },
+      {
+        type: 'set_example',
+        word: 'айте',
+        sense: 1,
+        phrase: 'айтê иях',
+        translation: 'пойдём покушаем',
+        sourceItem: 2,
+      },
+    ];
+    const fixed = [
+      { type: 'keep_word', word: 'айте', sourceItem: 1 },
+      {
+        type: 'move_example',
+        word: 'айте иях',
+        target: 'айте',
+        sense: 1,
+        phrase: 'айтê иях',
+        translation: 'пойдём покушаем',
+        sourceItem: 2,
+      },
+    ];
+    respond
+      .mockResolvedValueOnce(inspect)
+      .mockResolvedValueOnce(
+        response(
+          JSON.stringify({ action: 'dictionary_actions', operations: wrong }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        response(
+          JSON.stringify({ action: 'dictionary_actions', operations: fixed }),
+        ),
+      );
+    const savePlan = jest
+      .fn()
+      .mockResolvedValueOnce(
+        'Операция №2 не выполнена: Пример не найден однозначно в указанном значении.',
+      )
+      .mockResolvedValueOnce(null);
+
+    const result = await service.processBotMention(
+      '1. айте — пойдём\n2. айте иях — пойдём покушаем',
+      [],
+      [],
+      [],
+      { requestItems: [1, 2], savePlan },
+    );
+
+    expect(result).toEqual(
+      expect.objectContaining({ action: 'dictionary_actions' }),
+    );
+    expect(result.action === 'dictionary_actions' && result.operations).toEqual(
+      fixed,
+    );
+    expect(savePlan).toHaveBeenCalledTimes(2);
+    expect(savePlan.mock.calls[0][0].operations).toEqual(wrong);
+    expect((respond.mock.calls[2][0] as any).input.at(-1).content).toContain(
+      'Операция №2 не выполнена',
+    );
+  });
+
+  it('does not stop a list with a question once the editor allowed skipping doubtful items', async () => {
+    const { service, respond } = makeService();
+    const plan = [
+      { type: 'keep_word', word: 'а', reason: null, sourceItem: 1 },
+      {
+        type: 'keep_word',
+        word: 'алтын',
+        reason: 'неясно, удалить или оставить',
+        sourceItem: 2,
+      },
+    ];
+    respond
+      .mockResolvedValueOnce({
+        ...response(''),
+        output: [
+          {
+            type: 'function_call',
+            name: 'inspect_dictionary_records',
+            call_id: 'inspect',
+            arguments: JSON.stringify({ words: ['а', 'алтын'] }),
+          },
+        ],
+      })
+      .mockResolvedValueOnce(
+        response(
+          JSON.stringify({
+            action: 'reply',
+            message: 'Что сделать с «алтын»?',
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        response(
+          JSON.stringify({ action: 'dictionary_actions', operations: plan }),
+        ),
+      );
+
+    const result = await service.processBotMention(
+      '1. а — а\n2. алтын — серебро\n\nУточнение редактора:\nв чем сомневаешься пропусти',
+      [],
+      [],
+      [],
+      { requestItems: [1, 2], skipDoubtful: true },
+    );
+
+    expect(result.action).toBe('dictionary_actions');
+    const request = respond.mock.calls[0][0] as any;
+    expect(request.input[0].content).toContain(
+      'Редактор разрешил пропустить сомнительные пункты',
+    );
+    expect(request.input[0].content).not.toContain(
+      'Если хотя бы один пункт неясен, верни вопрос',
+    );
+    expect((respond.mock.calls[2][0] as any).input.at(-1).content).toContain(
+      'вопрос не нужен',
+    );
+  });
+
+  it('stops asking the model to repair a plan after two attempts', async () => {
+    const { service, respond } = makeService();
+    const plan = response(
+      JSON.stringify({
+        action: 'dictionary_actions',
+        operations: [{ type: 'delete_word', word: 'авария' }],
+      }),
+    );
+    respond
+      .mockResolvedValueOnce({
+        ...response(''),
+        output: [
+          {
+            type: 'function_call',
+            name: 'inspect_dictionary_records',
+            call_id: 'inspect',
+            arguments: JSON.stringify({ words: ['авария'] }),
+          },
+        ],
+      })
+      .mockResolvedValue(plan);
+    const savePlan = jest.fn(async () => 'Операция №1 не выполнена.');
+
+    const result = await service.processBotMention(
+      'Баласи, удали аварию',
+      [],
+      [],
+      [],
+      { savePlan },
+    );
+
+    expect(result.action).toBe('dictionary_actions');
+    expect(savePlan).toHaveBeenCalledTimes(3);
+    expect(respond).toHaveBeenCalledTimes(4);
+  });
+
   it('enforces read-only even when the model returns a mutation', async () => {
     const { service, respond, dictionaryService } = makeService();
     respond.mockResolvedValueOnce(

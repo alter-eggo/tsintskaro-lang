@@ -1,6 +1,7 @@
 import { TelegramUpdate } from './telegram.update';
 import { WordReviewDecisionError } from '../word-review/word-review-decision';
 import { DictionaryContentError } from '../dictionary/dictionary-content';
+import { DictionaryPlanError } from '../dictionary/dictionary-actions';
 import { DictionaryRequestService } from './dictionary-request.service';
 
 describe('TelegramUpdate bot mentions', () => {
@@ -63,6 +64,7 @@ describe('TelegramUpdate bot mentions', () => {
       findWord: jest.fn(async () => undefined),
       findByTranslation: jest.fn(async () => []),
       findRelevantForPrompt: jest.fn(async () => []),
+      invalidateCache: jest.fn(),
       inspectRecords: jest.fn(
         async (words: string[]): Promise<any[]> =>
           words.map((word) => ({
@@ -540,6 +542,108 @@ describe('TelegramUpdate bot mentions', () => {
       },
     );
 
+    it('keeps a rejected list ready and accepts a plain reply to the error', async () => {
+      const { update, ctx, openaiService, requests } = makeUpdate('AAlxnv');
+      (ctx as any).openaiService = openaiService;
+      (ctx.telegram as any).getChatMember = jest.fn(async () => ({
+        user: edik,
+      }));
+      await askQuestion(update, ctx);
+      const plan = {
+        action: 'dictionary_actions',
+        operations: [
+          { type: 'keep_word', word: 'а', sourceItem: 1 },
+          { type: 'delete_word', word: 'б', sourceItem: 2 },
+        ],
+        snapshots: [],
+      };
+      jest
+        .spyOn((update as any).dictionaryRequests, 'commit')
+        .mockRejectedValue(
+          new DictionaryPlanError(
+            'Пункт 2 («б»): Не нашёл запись «б».',
+            'Операция №2 не выполнена.',
+          ),
+        );
+      (openaiService.processBotMention as jest.Mock).mockImplementationOnce(
+        async (...args: any[]) => {
+          await args[4].savePlan(plan);
+          return plan;
+        },
+      );
+      await send(update, ctx, ctx.from, 102, 'делай что можешь', toQuestion);
+
+      const notice = (ctx.reply as jest.Mock).mock.calls.at(-1)[0];
+      expect(notice).toBe(
+        'Ничего не изменено. Пункт 2 («б»): Не нашёл запись «б».\n\nСписок сохранён. Ответь на это сообщение, например что сделать с этим пунктом, и я проверю весь список заново.',
+      );
+      expect(requests[0].status).toBe('ready');
+      expect(requests[0].question).toBe(`${question}\n\n${notice}`);
+
+      await send(update, ctx, edik, 103, 'пропусти его', {
+        message_id: 501,
+        from: botInfo,
+        text: notice,
+      });
+      const calls = (openaiService.processBotMention as jest.Mock).mock.calls;
+      expect(calls).toHaveLength(3);
+      expect(calls[2][0]).toContain('Уточнение редактора:\nпропусти его');
+      expect(calls[2][4].clarificationQuestion).toContain(notice);
+    });
+
+    it('lets the editor skip doubtful items and lists them in the result', async () => {
+      const { update, ctx, openaiService, requests } = makeUpdate('AAlxnv');
+      (ctx as any).openaiService = openaiService;
+      (ctx.telegram as any).getChatMember = jest.fn(async () => ({
+        user: edik,
+      }));
+      await askQuestion(update, ctx);
+      jest
+        .spyOn((update as any).dictionaryRequests, 'commit')
+        .mockResolvedValue({ unchanged: false, words: [] });
+      (openaiService.processBotMention as jest.Mock).mockResolvedValueOnce({
+        action: 'dictionary_actions',
+        operations: [
+          { type: 'keep_word', word: 'а', sourceItem: 1 },
+          {
+            type: 'keep_word',
+            word: 'б',
+            reason: 'неясно, удалить или оставить',
+            sourceItem: 2,
+          },
+        ],
+        snapshots: [],
+      });
+      await send(
+        update,
+        ctx,
+        ctx.from,
+        102,
+        'делай что можешь, в чем сомневаешься пропусти',
+        toQuestion,
+      );
+      const calls = (openaiService.processBotMention as jest.Mock).mock.calls;
+      expect(calls[1][4].skipDoubtful).toBe(true);
+      expect(calls[0][4].skipDoubtful).toBe(false);
+      expect(ctx.reply).toHaveBeenLastCalledWith(
+        '✅ Изменения сохранены.\n\nПропущено, без изменений:\n• пункт 2, «б»: неясно, удалить или оставить',
+        expect.anything(),
+      );
+      expect(requests[0].question).toBe(question);
+    });
+
+    it('does not treat «не пропускай» as permission to skip', async () => {
+      const { update, ctx, openaiService } = makeUpdate('AAlxnv');
+      (ctx as any).openaiService = openaiService;
+      (ctx.telegram as any).getChatMember = jest.fn(async () => ({
+        user: edik,
+      }));
+      await askQuestion(update, ctx);
+      await send(update, ctx, edik, 102, 'не пропускай ничего', toQuestion);
+      const calls = (openaiService.processBotMention as jest.Mock).mock.calls;
+      expect(calls[1][4].skipDoubtful).toBe(false);
+    });
+
     it('ignores a reply to the list question from another participant', async () => {
       const { update, ctx, openaiService, telegramService } =
         makeUpdate('AAlxnv');
@@ -771,6 +875,10 @@ describe('TelegramUpdate bot mentions', () => {
     expect(call[0]).not.toContain('Стас');
     for (const line of corrections) expect(call[0]).toContain(line);
     expect(requests[0].parts).toEqual(parts);
+    expect(ctx.reply).toHaveBeenCalledWith(
+      'Проверяю список, пунктов: 100. Это займёт несколько минут, результат пришлю сюда.',
+      { reply_parameters: { message_id: 105 } },
+    );
   });
 
   it('counts identical overlapping items once without asking to resend the list', async () => {
@@ -877,6 +985,7 @@ describe('TelegramUpdate bot mentions', () => {
       expect.anything(),
       expect.anything(),
       expect.anything(),
+      expect.objectContaining({ savePlan: expect.any(Function) }),
     );
   });
 
@@ -1187,6 +1296,104 @@ describe('TelegramUpdate bot mentions', () => {
     );
     expect(ctx.reply).toHaveBeenCalledWith(
       'Ничего не изменено. Запись изменилась после чтения.',
+    );
+    expect(ctx.reply).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets the model fix a rejected operation and reports only the saved result', async () => {
+    const { update, ctx, dictionaryService, openaiService, telegramService } =
+      makeUpdate('Elvardi');
+    const wrong = [
+      {
+        type: 'set_example',
+        word: 'авара',
+        sense: 1,
+        phrase: 'x',
+        translation: 'y',
+      },
+    ];
+    const fixed = [
+      { type: 'move_example', word: 'авара дурмах', target: 'авара', sense: 1 },
+    ];
+    dictionaryService.applyActions
+      .mockRejectedValueOnce(
+        new DictionaryPlanError(
+          '«авара»: Пример не найден однозначно в указанном значении.',
+          'Операция №1 не выполнена: Пример не найден однозначно в указанном значении.',
+        ),
+      )
+      .mockResolvedValueOnce({ unchanged: false, words: [] });
+    (openaiService.processBotMention as jest.Mock).mockImplementationOnce(
+      async (...args: any[]) => {
+        const { savePlan } = args[4];
+        await expect(
+          savePlan({ operations: wrong, snapshots: [] }),
+        ).resolves.toContain('Операция №1 не выполнена');
+        await expect(
+          savePlan({ operations: fixed, snapshots: [] }),
+        ).resolves.toBeNull();
+        return {
+          action: 'dictionary_actions',
+          operations: fixed,
+          snapshots: [],
+        };
+      },
+    );
+    await (update as any).handleBotMention(
+      ctx,
+      'Баласи, исправь',
+      'Elvardi',
+      123,
+      null,
+    );
+    expect(dictionaryService.applyActions).toHaveBeenCalledTimes(2);
+    expect(ctx.reply).toHaveBeenCalledTimes(2);
+    expect(ctx.reply).toHaveBeenCalledWith(
+      expect.stringContaining('Перенос в примеры выполнен'),
+      expect.anything(),
+    );
+    expect(ctx.reply).toHaveBeenLastCalledWith(
+      '✅ Изменения сохранены.',
+      expect.anything(),
+    );
+    expect(telegramService.recordBotEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        route: 'model',
+        detail: expect.stringContaining('модель исправляет: Операция №1'),
+      }),
+    );
+  });
+
+  it('reports the last rejected operation when the model cannot fix it', async () => {
+    const { update, ctx, dictionaryService, openaiService } =
+      makeUpdate('Elvardi');
+    const plan = {
+      action: 'dictionary_actions',
+      operations: [{ type: 'delete_word', word: 'авария', sourceItem: 3 }],
+      snapshots: [],
+    };
+    dictionaryService.applyActions.mockRejectedValue(
+      new DictionaryPlanError(
+        'Пункт 3 («авария»): Не нашёл запись «авария».',
+        'Операция №1 не выполнена.',
+      ),
+    );
+    (openaiService.processBotMention as jest.Mock).mockImplementationOnce(
+      async (...args: any[]) => {
+        await args[4].savePlan(plan);
+        return plan;
+      },
+    );
+    await (update as any).handleBotMention(
+      ctx,
+      'Баласи, исправь',
+      'Elvardi',
+      123,
+      null,
+    );
+    expect(dictionaryService.applyActions).toHaveBeenCalledTimes(1);
+    expect(ctx.reply).toHaveBeenCalledWith(
+      'Ничего не изменено. Пункт 3 («авария»): Не нашёл запись «авария».',
     );
     expect(ctx.reply).toHaveBeenCalledTimes(1);
   });
@@ -1752,6 +1959,7 @@ describe('TelegramUpdate bot mentions', () => {
       [],
       [],
       [],
+      expect.objectContaining({ savePlan: expect.any(Function) }),
     );
     expect(ctx.reply).toHaveBeenCalledWith('ok', {
       reply_parameters: { message_id: 123 },
@@ -1932,6 +2140,7 @@ describe('TelegramUpdate bot mentions', () => {
       [],
       [],
       [{ word: 'сахгкал оти', translation: 'укроп', partOfSpeech: null }],
+      expect.objectContaining({ savePlan: expect.any(Function) }),
     );
   });
 
@@ -1985,6 +2194,7 @@ describe('TelegramUpdate bot mentions', () => {
       recentMessages,
       memory,
       [],
+      expect.objectContaining({ savePlan: expect.any(Function) }),
     );
   });
 
@@ -2010,6 +2220,7 @@ describe('TelegramUpdate bot mentions', () => {
       [],
       [],
       [],
+      expect.objectContaining({ savePlan: expect.any(Function) }),
     );
   });
 
@@ -2043,6 +2254,7 @@ describe('TelegramUpdate bot mentions', () => {
       recentMessages,
       [],
       [],
+      expect.objectContaining({ savePlan: expect.any(Function) }),
     );
   });
 
@@ -2076,6 +2288,7 @@ describe('TelegramUpdate bot mentions', () => {
       [],
       memory,
       [],
+      expect.objectContaining({ savePlan: expect.any(Function) }),
     );
   });
   it('answers an explicitly addressed reply and passes the quoted message', async () => {
@@ -2177,6 +2390,7 @@ describe('TelegramUpdate bot mentions', () => {
       recent,
       [],
       [entry],
+      expect.objectContaining({ savePlan: expect.any(Function) }),
     );
   });
 
@@ -2252,6 +2466,7 @@ describe('TelegramUpdate bot mentions', () => {
       history,
       [],
       expect.any(Array),
+      expect.objectContaining({ savePlan: expect.any(Function) }),
     );
   });
   it('uses the model to answer every part of a question even when the dictionary word is found', async () => {
@@ -2269,6 +2484,7 @@ describe('TelegramUpdate bot mentions', () => {
       [],
       [],
       [expect.objectContaining({ word: 'сахгкал оти', translation: 'укроп' })],
+      expect.objectContaining({ savePlan: expect.any(Function) }),
     );
   });
 

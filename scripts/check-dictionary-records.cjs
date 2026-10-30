@@ -22,7 +22,10 @@ const {
 const { DictionaryService } = require('../src/dictionary/dictionary.service');
 const { DictionaryEditor } = require('../src/dictionary/dictionary-editor');
 const { renderSenses } = require('../src/dictionary/dictionary-content');
-const { actionWords } = require('../src/dictionary/dictionary-actions');
+const {
+  actionWords,
+  DictionaryPlanError,
+} = require('../src/dictionary/dictionary-actions');
 const {
   DictionaryRequest,
 } = require('../src/telegram/entities/dictionary-request.entity');
@@ -581,16 +584,21 @@ async function main() {
         type: 'update_word',
         word: 'отсутствующая запись',
         translation: 'новое значение',
+        sourceItem: 7,
       },
     ];
     const beforeFailedPlan = await history.count();
+    // The error names the list item for people and the operation for the model.
     await assert.rejects(
       dictionary.applyActions(
         failingPlan,
         { ...actor, messageId: 9000 },
         await dictionary.inspectRecords(actionWords(failingPlan)),
       ),
-      /Не нашёл запись/,
+      (error) =>
+        error instanceof DictionaryPlanError &&
+        error.message.startsWith('Пункт 7 («отсутствующая запись»): Не нашёл запись') &&
+        error.detail.startsWith('Операция №2 {"type":"update_word"'),
     );
     assert.equal(
       (await repo.findOneByOrFail({ id: protectedWord.id })).status,
@@ -617,8 +625,23 @@ async function main() {
       (await repo.findOneByOrFail({ id: protectedWord.id })).translation,
       'уточнённое значение',
     );
+    // An item the editor allowed to skip changes nothing, even without a record.
+    const skippedPlan = [
+      {
+        type: 'keep_word',
+        word: 'отсутствующая запись',
+        reason: 'неясно, какую запись исправить',
+        sourceItem: 7,
+      },
+    ];
+    await dictionary.applyActions(
+      skippedPlan,
+      { ...actor, messageId: 9002 },
+      await dictionary.inspectRecords(actionWords(skippedPlan)),
+    );
+    assert.equal(await repo.findOneBy({ word: 'отсутствующая запись' }), null);
     console.log(
-      'PASS missing correction: earlier deletion rolled back; old value and history preserved; explicit clarification succeeds.',
+      'PASS missing correction: error names the item and operation; earlier deletion rolled back; old value and history preserved; explicit clarification succeeds; a skipped item changes nothing.',
     );
 
     const requestRepo = db.getRepository(DictionaryRequest);

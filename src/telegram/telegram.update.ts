@@ -66,6 +66,9 @@ import { BotEventRoute } from './entities/bot-event.entity';
 import { Word } from '../dictionary/entities/word.entity';
 import {
   assertRequestCoverage,
+  DictionaryAction,
+  DictionaryPlanError,
+  DictionarySnapshot,
   dictionaryWord,
 } from '../dictionary/dictionary-actions';
 
@@ -801,33 +804,87 @@ export class TelegramUpdate implements OnModuleInit {
         ? `проверяю список, пунктов: ${requestItems(request).length}`
         : 'запрос отправлен',
     );
+    // A long list takes minutes; say so instead of looking silent.
+    if (request && requestItems(request).length >= 10 && messageId != null) {
+      try {
+        await ctx.reply(
+          `Проверяю список, пунктов: ${requestItems(request).length}. Это займёт несколько минут, результат пришлю сюда.`,
+          { reply_parameters: { message_id: messageId } },
+        );
+      } catch {
+        // The check goes on without the notice.
+      }
+    }
+    let batch: Awaited<ReturnType<DictionaryService['applyActions']>> | null =
+      null;
+    let saveError: unknown = null;
+    const savePlan = async (plan: {
+      operations: DictionaryAction[];
+      snapshots: DictionarySnapshot[];
+    }) => {
+      try {
+        if (request)
+          assertRequestCoverage(plan.operations, requestItems(request));
+        const actor = {
+          userId: ctx.from!.id,
+          username: this.dictionarySenderUsername(ctx),
+          chatId,
+          threadId,
+          messageId: request
+            ? Number(request.firstMessageId)
+            : (messageId ?? null),
+          canRemoveEntry: await this.canDeleteDictionaryWords(ctx),
+        };
+        batch = request
+          ? await this.dictionaryRequests.commit(request, (manager) =>
+              new DictionaryService(manager.getRepository(Word)).applyActions(
+                plan.operations,
+                actor,
+                plan.snapshots,
+              ),
+            )
+          : await this.dictionaryService.applyActions(
+              plan.operations,
+              actor,
+              plan.snapshots,
+            );
+        if (request) this.dictionaryService.invalidateCache();
+        saveError = null;
+        return null;
+      } catch (error) {
+        saveError = error;
+        if (!(error instanceof DictionaryPlanError)) return null;
+        this.trace(
+          ctx,
+          'model',
+          `план не сохранён (${elapsed()}), модель исправляет: ${error.detail}`,
+        );
+        return error.detail;
+      }
+    };
     let result;
     try {
-      result =
-        replyToMessage || readOnly || request
-          ? await this.openaiService.processBotMention(
-              text,
-              recentMessages,
-              botMemory,
-              dictionaryEntries,
-              {
-                ...(replyToMessage ? { replyToMessage } : {}),
-                ...(readOnly ? { readOnly: true } : {}),
-                ...(request
-                  ? {
-                      requestItems: requestItems(request),
-                      listRecords: await this.listItemRecords(text),
-                      clarificationQuestion: request.question,
-                    }
-                  : {}),
-              },
-            )
-          : await this.openaiService.processBotMention(
-              text,
-              recentMessages,
-              botMemory,
-              dictionaryEntries,
-            );
+      result = await this.openaiService.processBotMention(
+        text,
+        recentMessages,
+        botMemory,
+        dictionaryEntries,
+        {
+          ...(replyToMessage ? { replyToMessage } : {}),
+          ...(readOnly ? { readOnly: true } : { savePlan }),
+          ...(request
+            ? {
+                requestItems: requestItems(request),
+                listRecords: await this.listItemRecords(text),
+                clarificationQuestion: request.question,
+                skipDoubtful: request.parts.some(
+                  (part) =>
+                    part.clarification && /(?<!не\s)пропус/i.test(part.text),
+                ),
+              }
+            : {}),
+        },
+      );
     } catch (err) {
       this.logDetailedError(
         `[Chat ${chatId}] AI processBotMention failed`,
@@ -907,32 +964,10 @@ export class TelegramUpdate implements OnModuleInit {
 
     let saved = false;
     try {
-      if (request)
-        assertRequestCoverage(result.operations, requestItems(request));
-      const actor = {
-        userId: ctx.from!.id,
-        username: this.dictionarySenderUsername(ctx),
-        chatId,
-        threadId,
-        messageId: request
-          ? Number(request.firstMessageId)
-          : (messageId ?? null),
-        canRemoveEntry: await this.canDeleteDictionaryWords(ctx),
-      };
-      const batch = request
-        ? await this.dictionaryRequests.commit(request, (manager) =>
-            new DictionaryService(manager.getRepository(Word)).applyActions(
-              result.operations,
-              actor,
-              result.snapshots,
-            ),
-          )
-        : await this.dictionaryService.applyActions(
-            result.operations,
-            actor,
-            result.snapshots,
-          );
-      if (request) this.dictionaryService.invalidateCache();
+      // The model service normally saved the plan already; a stub may not have.
+      if (!batch && !saveError) await savePlan(result);
+      if (saveError) throw saveError;
+      if (!batch) throw new Error('Dictionary plan was not saved');
       saved = true;
       this.trace(
         ctx,
@@ -967,6 +1002,18 @@ export class TelegramUpdate implements OnModuleInit {
           ? 'Эта команда уже выполнена.'
           : '✅ Изменения сохранены.',
       ];
+      const skipped = result.operations.filter(
+        (action) => action.type === 'keep_word' && action.reason,
+      );
+      if (skipped.length && !batch.unchanged)
+        lines.push(
+          '',
+          'Пропущено, без изменений:',
+          ...skipped.map(
+            (action) =>
+              `• ${action.sourceItem ? `пункт ${action.sourceItem}, ` : ''}«${action.word}»: ${'reason' in action ? action.reason : ''}`,
+          ),
+        );
       for (const word of batch.words) {
         if (word.status === 'embedded' || word.status === 'merged') continue;
         if (word.status === 'deleted') {
@@ -1037,7 +1084,23 @@ export class TelegramUpdate implements OnModuleInit {
         !(error instanceof TranslationEditForbiddenError)
       )
         this.logger.error('Dictionary action batch failed', error);
-      this.trace(ctx, 'error', message);
+      this.trace(
+        ctx,
+        'error',
+        error instanceof DictionaryPlanError
+          ? `${message} (${error.detail})`
+          : message,
+      );
+      if (request && error instanceof DictionaryPlanError) {
+        // The list stays ready: a plain reply to this error continues it.
+        const notice = `${message}\n\nСписок сохранён. Ответь на это сообщение, например что сделать с этим пунктом, и я проверю весь список заново.`;
+        await this.dictionaryRequests.rememberQuestion(
+          request,
+          [request.question, notice].filter(Boolean).join('\n\n'),
+        );
+        await this.replyAndRemember(ctx, notice);
+        return;
+      }
       await this.replyAndRemember(ctx, message);
     }
   }
