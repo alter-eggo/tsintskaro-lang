@@ -193,6 +193,8 @@ export class WordReviewService {
       extra?: boolean;
       chatId?: number;
       threadId?: number | null;
+      /** Overrides the next-day deadline of a new batch; resumed batches keep theirs. */
+      discussionEndsAt?: Date;
     } = {},
   ): Promise<WordReviewSendResult> {
     return this.withScheduleLock(async () => {
@@ -276,7 +278,8 @@ export class WordReviewService {
                 reviewFlow: 'dictionary',
                 requiredVotes: 0,
                 advanceSchedule: !options.extra,
-                discussionEndsAt: this.discussionEnd(now),
+                discussionEndsAt:
+                  options.discussionEndsAt ?? this.discussionEnd(now),
                 completedAt: null,
               }),
             );

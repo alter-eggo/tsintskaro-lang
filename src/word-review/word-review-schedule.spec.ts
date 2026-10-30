@@ -1,4 +1,8 @@
-import { nextReviewDate, reviewCalendarDate } from './word-review-schedule';
+import {
+  nextReviewDate,
+  parseReviewDeadline,
+  reviewCalendarDate,
+} from './word-review-schedule';
 
 describe('word review calendar', () => {
   it.each([
@@ -23,4 +27,30 @@ describe('word review calendar', () => {
       new Date('2026-09-16T05:00:00Z'),
     );
   });
+});
+
+describe('manual review deadline', () => {
+  const now = new Date('2026-10-30T06:45:00Z');
+
+  it.each([
+    ['01.11', '2026-11-01T18:00:00Z'],
+    ['01.11.', '2026-11-01T18:00:00Z'],
+    ['1.11.2026', '2026-11-01T18:00:00Z'],
+    ['30.10', '2026-10-30T18:00:00Z'],
+  ])('reads %s as 21:00 Moscow time', (text, expected) => {
+    expect(parseReviewDeadline(text, now)).toEqual(new Date(expected));
+  });
+
+  it('takes next year for an early January date in late December', () => {
+    expect(
+      parseReviewDeadline('02.01', new Date('2026-12-30T10:00:00Z')),
+    ).toEqual(new Date('2027-01-02T18:00:00Z'));
+  });
+
+  it.each(['29.10', '31.11', '01.11.2025', '15.12', 'завтра', '01/11'])(
+    'rejects %s',
+    (text) => {
+      expect(parseReviewDeadline(text, now)).toBeNull();
+    },
+  );
 });

@@ -82,6 +82,7 @@ Run these commands as an administrator in **Язык (профессионалы
 - `/stopreview` — pause new deliveries, retaining the target, batch size, schedule and review history. Participants can continue discussing already published lists.
 - `/reviewstatus` — show delivery status, batch size, next due date, reviewed/disputed/open word counts and the number of fully reviewed batches.
 - `/reviewnow` — send an extra batch even while other batches are being discussed or automatic delivery is paused. This does not resume automation or change the next regular date, including when that date is overdue.
+- `/reviewnow 01.11` — the same extra batch, but its message shows a discussion deadline of 21:00 Moscow time on 01.11 instead of the next day. The date may include a year (`01.11.2026`); without one the nearest future date is used. The deadline must be in the future and within 30 days; otherwise the bot explains the format and sends nothing.
 
 `/setreviewchat` and `/clearreviewchat` are aliases for start and stop. Configuration is bound to one topic; commands in other topics cannot change it. Repeating start does not reset progress or send extra words before the next due date. If the bot was offline or paused at a due time, it sends one overdue batch when able, then resumes the original three-day cycle. Earlier discussions never block new batches. Concurrent deliveries use different word IDs; concurrent scheduler runs cannot send the same scheduled slot twice.
 

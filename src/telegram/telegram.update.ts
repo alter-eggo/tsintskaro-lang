@@ -36,6 +36,8 @@ import {
 } from '../word-review/word-review-decision';
 import {
   formatReviewDate,
+  MAX_REVIEW_DISCUSSION_DAYS,
+  parseReviewDeadline,
   WORD_REVIEW_SCHEDULE_LABEL,
 } from '../word-review/word-review-schedule';
 import { FactDayConfigService } from '../fact-day/fact-day-config.service';
@@ -220,7 +222,8 @@ export class TelegramUpdate implements OnModuleInit {
       },
       {
         command: 'reviewnow',
-        description: 'Отправить дополнительную партию слов',
+        description:
+          'Дополнительная партия; /reviewnow 01.11 — обсуждение до 01.11, 21:00 МСК',
       },
       { command: 'rules', description: 'Правила цинцкарского языка' },
       { command: 'leaderboard', description: 'Топ добавивших слова' },
@@ -280,6 +283,7 @@ export class TelegramUpdate implements OnModuleInit {
         '/reviewsize 10 - Задать количество слов в партии\n' +
         '/reviewstatus - Прогресс и следующая отправка\n' +
         '/reviewnow - Дополнительная партия вне очереди\n' +
+        '/reviewnow 01.11 - То же, обсуждение до 01.11, 21:00 МСК\n' +
         '/startfactday - Запустить исторический квиз в этом топике\n' +
         '/rules - Правила цинцкарского языка\n' +
         '/leaderboard - Топ добавивших слова\n' +
@@ -2258,14 +2262,28 @@ export class TelegramUpdate implements OnModuleInit {
       );
       return;
     }
+    const message = ctx.message as {
+      text?: string;
+      message_thread_id?: number;
+    };
+    const deadlineText = /^\S+\s+(.+)$/s.exec(message.text ?? '')?.[1];
+    const discussionEndsAt = deadlineText
+      ? parseReviewDeadline(deadlineText, new Date())
+      : null;
+    if (deadlineText && !discussionEndsAt) {
+      await this.replyAndRemember(
+        ctx,
+        `Укажите дату в ближайшие ${MAX_REVIEW_DISCUSSION_DAYS} дней: /reviewnow 01.11 — обсуждение до 01.11, 21:00 МСК.`,
+      );
+      return;
+    }
 
     try {
       const result = await this.wordReviewService.sendReviewBatch({
         extra: true,
         chatId: ctx.chat!.id,
-        threadId:
-          (ctx.message as { message_thread_id?: number }).message_thread_id ??
-          null,
+        threadId: message.message_thread_id ?? null,
+        ...(discussionEndsAt ? { discussionEndsAt } : {}),
       });
       if (result.status === 'no_target') {
         await this.replyAndRemember(

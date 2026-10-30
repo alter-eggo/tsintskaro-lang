@@ -1038,6 +1038,24 @@ describe('WordReviewService discussion batches', () => {
     });
   });
 
+  it('shows a requested deadline on an extra batch', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-09-13T06:30:00Z'));
+    try {
+      const f = makeDelivery();
+      await f.service.sendReviewBatch({
+        extra: true,
+        discussionEndsAt: new Date('2026-09-15T18:00:00Z'),
+      });
+      const call = (f.bot.telegram.sendMessage as jest.Mock).mock.calls[0];
+      expect(call[1]).toContain('Обсуждение до 15.09.2026, 21:00 МСК.');
+      expect(f.state().batches[0].discussionEndsAt).toEqual(
+        new Date('2026-09-15T18:00:00Z'),
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('publishes a plain list with a human discussion deadline and no votes', async () => {
     jest.useFakeTimers().setSystemTime(new Date('2026-09-13T06:30:00Z'));
     try {

@@ -1516,6 +1516,38 @@ describe('TelegramUpdate bot mentions', () => {
     },
   );
 
+  it('sends an extra batch with the requested discussion deadline', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-10-30T06:45:00Z'));
+    try {
+      const { update, ctx, wordReviewService } = makeUpdate();
+      ctx.message = { text: '/reviewnow 01.11', message_thread_id: 44 };
+      wordReviewService.sendReviewBatch.mockResolvedValue({
+        status: 'sent',
+        count: 100,
+      });
+      await update.onReviewNow(ctx as any);
+      expect(wordReviewService.sendReviewBatch).toHaveBeenCalledWith({
+        extra: true,
+        chatId: -100,
+        threadId: 44,
+        discussionEndsAt: new Date('2026-11-01T18:00:00Z'),
+      });
+      expect(ctx.reply).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('does not send a batch when the deadline cannot be read', async () => {
+    const { update, ctx, wordReviewService } = makeUpdate();
+    ctx.message = { text: '/reviewnow завтра', message_thread_id: 44 };
+    await update.onReviewNow(ctx as any);
+    expect(wordReviewService.sendReviewBatch).not.toHaveBeenCalled();
+    expect(ctx.reply).toHaveBeenCalledWith(
+      expect.stringContaining('/reviewnow 01.11'),
+    );
+  });
+
   it('sets the next batch size in the current topic', async () => {
     const { update, ctx, wordReviewService } = makeUpdate();
     (ctx as any).message = {
