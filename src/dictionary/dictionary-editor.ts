@@ -183,7 +183,29 @@ export class DictionaryEditor {
             throw new DictionaryContentError(
               'Пример не найден однозначно в указанном значении. Уточни выражение.',
             );
-          matches[0].translation = this.requiredText(edit.translation);
+          const example = matches[0];
+          if (edit.newPhrase !== undefined) {
+            const phrase = this.requiredText(edit.newPhrase);
+            if (phrase.length > 255)
+              throw new DictionaryContentError(
+                'Выражение длиннее 255 символов.',
+              );
+            if (
+              sense.examples.some(
+                (other) => other !== example && sameText(other.phrase, phrase),
+              )
+            )
+              throw new DictionaryContentError(
+                'Такой пример уже есть в указанном значении.',
+              );
+            if (example.phrase !== phrase) {
+              example.aliases = [
+                ...new Set([...(example.aliases ?? []), example.phrase]),
+              ];
+              example.phrase = phrase;
+            }
+          }
+          example.translation = this.requiredText(edit.translation);
         }
         if (edit.type === 'move_example' || edit.type === 'add_example') {
           const phrase = this.requiredText(

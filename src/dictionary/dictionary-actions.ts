@@ -50,7 +50,13 @@ const definitions: Record<DictionaryAction['type'], Record<string, Field>> = {
     phrase: optionalText,
   },
   add_example: { word: text, sense, phrase: text, translation: text },
-  set_example: { word: text, sense, phrase: text, translation: text },
+  set_example: {
+    word: text,
+    sense,
+    phrase: text,
+    newPhrase: optionalText,
+    translation: text,
+  },
   set_sense: { word: text, sense, translation: text, createSense },
   set_sense_pos: { word: text, sense, partOfSpeech: text },
   set_kind: {

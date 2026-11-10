@@ -30,6 +30,7 @@ export type DictionaryEdit =
       word: string;
       sense: number;
       phrase: string;
+      newPhrase?: string;
       translation: string;
     }
   | {
