@@ -382,6 +382,125 @@ describe('TelegramUpdate bot mentions', () => {
     );
   });
 
+  it('collects list continuations replying to the same message as the addressed first part', async () => {
+    const { update, ctx, openaiService, requests } = makeUpdate('Elvardi');
+    const source = { message_id: 90, from: { id: 77 } };
+    for (const [messageId, text] of [
+      [100, 'Баласи, исправь:\n1. первый — перевод А'],
+      [101, '2. второй — перевод Б'],
+      [102, 'Готово 2'],
+    ] as const) {
+      await update.onText({
+        ...ctx,
+        message: {
+          message_id: messageId,
+          text,
+          from: ctx.from,
+          message_thread_id: 44,
+          reply_to_message: source,
+        },
+      } as any);
+    }
+    expect(requests[0].parts).toHaveLength(2);
+    expect(openaiService.processBotMention).toHaveBeenCalledTimes(1);
+    expect(
+      (openaiService.processBotMention as jest.Mock).mock.calls[0][4]
+        .requestItems,
+    ).toEqual([1, 2]);
+  });
+
+  it('passes all five sparse batches to the model when their replies share a source', async () => {
+    const { update, ctx, openaiService, requests } = makeUpdate('Elvardi');
+    const omitted = new Set([3, 6, 7, 9, 16, 30, 34, 36, 47, 48, 90, 95]);
+    const numbers = Array.from({ length: 100 }, (_, i) => i + 1).filter(
+      (number) => !omitted.has(number),
+    );
+    const parts = [
+      [1, 29],
+      [31, 46],
+      [49, 68],
+      [69, 89],
+      [91, 100],
+    ].map(([first, last], index) => ({
+      message_id: 100 + index,
+      text:
+        (index === 0 ? 'Баласи, исправь:\n' : '') +
+        numbers
+          .filter((number) => number >= first && number <= last)
+          .map((number) => `${number}. слово ${number} — перевод ${number}`)
+          .join('\n'),
+    }));
+    // Later parts may reach the collector out of order.
+    for (const message of [parts[0], parts[2], parts[1], parts[4], parts[3]]) {
+      await update.onText({
+        ...ctx,
+        message: {
+          ...message,
+          from: ctx.from,
+          reply_to_message: { message_id: 90, from: { id: 77 } },
+        },
+      } as any);
+    }
+    expect(requests[0].parts).toHaveLength(5);
+    expect(openaiService.processBotMention).not.toHaveBeenCalled();
+    await update.onText({
+      ...ctx,
+      message: {
+        message_id: 105,
+        text: 'Готово, только перечисленные пункты.',
+        from: ctx.from,
+      },
+    } as any);
+    expect(openaiService.processBotMention).toHaveBeenCalledTimes(1);
+    const call = (openaiService.processBotMention as jest.Mock).mock.calls[0];
+    expect(call[4].requestItems).toEqual(numbers);
+    expect(call[4].requestItems).toHaveLength(88);
+    for (const part of parts) expect(call[0]).toContain(part.text);
+  });
+
+  it.each([
+    { text: 'Спасибо', source: 90, userId: 42, thread: 44 },
+    {
+      text: '@AAlxnv, обсудим:\n2. второй — Б',
+      source: 90,
+      userId: 42,
+      thread: 44,
+    },
+    { text: '2. второй — Б', source: 91, userId: 42, thread: 44 },
+    { text: '2. второй — Б', source: 90, userId: 43, thread: 44 },
+    { text: '2. второй — Б', source: 90, userId: 42, thread: 45 },
+  ])(
+    'keeps unrelated messages out of a reply-linked list: %j',
+    async (input) => {
+      const { update, ctx, requests, openaiService } = makeUpdate('Elvardi');
+      await update.onText({
+        ...ctx,
+        message: {
+          message_id: 100,
+          text: 'Баласи, исправь:\n1. первый — А',
+          from: ctx.from,
+          message_thread_id: 44,
+          reply_to_message: { message_id: 90, from: { id: 77 } },
+        },
+      } as any);
+      const from = { ...ctx.from, id: input.userId };
+      await update.onText({
+        ...ctx,
+        from,
+        message: {
+          message_id: 101,
+          text: input.text,
+          from,
+          message_thread_id: input.thread,
+          reply_to_message: { message_id: input.source, from: { id: 77 } },
+        },
+      } as any);
+      expect(requests).toHaveLength(1);
+      expect(requests[0].parts).toHaveLength(1);
+      expect(openaiService.processBotMention).not.toHaveBeenCalled();
+    },
+  );
+
   it('shows recent decisions for the current topic with /botlog', async () => {
     const { update, ctx, telegramService } = makeUpdate('AAlxnv');
     (telegramService.getBotEvents as jest.Mock).mockResolvedValueOnce([

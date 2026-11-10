@@ -648,7 +648,13 @@ async function main() {
     let requests = new DictionaryRequestService(requestRepo);
     const scope = '-987654:44:42';
     const receive = (messageId, text, addressed = false, otherScope = scope) =>
-      requests.receive({ scope: otherScope, messageId, text, addressed });
+      requests.receive({
+        scope: otherScope,
+        messageId,
+        text,
+        addressed,
+        replyToMessageId: 9999,
+      });
     const hundred = Array.from({ length: 100 }, (_, index) => ({
       type: 'update_word',
       word: `тест ${index + 1}`,
@@ -679,6 +685,8 @@ async function main() {
     ]);
     // New service instance models restart: all input lives in PostgreSQL.
     requests = new DictionaryRequestService(requestRepo);
+    const persisted = await requestRepo.findOneByOrFail({ scope });
+    assert.equal(persisted.parts[0].replyToMessageId, 9999);
     await receive(10001, lines.slice(34, 67).join('\n'));
     const ready = await receive(10003, 'Готово 100');
     assert.equal(ready.type, 'process');

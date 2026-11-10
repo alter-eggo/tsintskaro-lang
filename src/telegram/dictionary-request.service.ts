@@ -94,7 +94,14 @@ export class DictionaryRequestService {
         input.replyToMessageId != null &&
         !(input.replyToBot && (finish || cancel)) &&
         !request?.parts.some(
-          (part) => part.messageId === input.replyToMessageId,
+          (part) =>
+            part.messageId === input.replyToMessageId ||
+            // Telegram can split a long reply into messages that all quote
+            // the same source. The addressed list part authorizes that source
+            // for continuations within this author's current list only.
+            (part.addressed &&
+              !part.clarification &&
+              part.replyToMessageId === input.replyToMessageId),
         )
       )
         return ignored(
@@ -201,6 +208,9 @@ export class DictionaryRequestService {
         messageId: input.messageId,
         text: input.text,
         addressed: input.addressed,
+        ...(input.replyToMessageId != null
+          ? { replyToMessageId: input.replyToMessageId }
+          : {}),
         ...(clarification ? { clarification: true } : {}),
       });
       request.parts.sort((a, b) => a.messageId - b.messageId);

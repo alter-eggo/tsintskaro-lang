@@ -11,6 +11,8 @@ export interface DictionaryRequestPart {
   text: string;
   addressed?: boolean;
   clarification?: boolean;
+  /** Explicit reply target; forum topic roots are excluded by the handler. */
+  replyToMessageId?: number;
 }
 
 /** Retain the original input even after cancellation or successful application. */
