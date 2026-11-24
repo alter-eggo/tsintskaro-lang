@@ -23,6 +23,7 @@ import {
   dictionaryWord,
   parseDictionaryActions,
 } from './dictionary-actions';
+import { SpellingChange, spellingChanges } from './spelling-changes';
 import { compareTsintskaroWords } from './tsintskaro-alphabet';
 import { assertCanEditTranslations } from './translation-permissions';
 
@@ -178,6 +179,7 @@ export class DictionaryService {
         return {
           unchanged: true,
           words: ids.length ? await repo.findBy({ id: In(ids) }) : [],
+          spellingChanges: [] as SpellingChange[],
         };
       }
       const before = await repo.find({
@@ -229,7 +231,11 @@ export class DictionaryService {
           actor,
         }),
       );
-      return { unchanged: false, words: after };
+      return {
+        unchanged: false,
+        words: after,
+        spellingChanges: spellingChanges(before, after),
+      };
     });
     this.invalidateCache();
     return result;

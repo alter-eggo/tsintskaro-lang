@@ -248,6 +248,23 @@ describe('TelegramUpdate bot mentions', () => {
         work({ getRepository: () => requestRepo, query: async () => [] }),
     };
     const dictionaryRequests = new DictionaryRequestService(requestRepo);
+    const spellingSuggestions = {
+      historyChanges: jest.fn(async () => []),
+      suggest: jest.fn(async (..._args: any[]): Promise<any> => {
+        void _args;
+        return null;
+      }),
+      published: jest.fn(async (..._args: any[]) => void _args),
+      findByMessage: jest.fn(async (..._args: any[]): Promise<any> => {
+        void _args;
+        return null;
+      }),
+      hasRecentOpen: jest.fn(async () => false),
+      resolve: jest.fn(async (..._args: any[]): Promise<any> => {
+        void _args;
+        return { applied: [], rejected: [], skipped: [], remaining: [] };
+      }),
+    };
     const update = new TelegramUpdate(
       bot as any,
       telegramService as any,
@@ -261,6 +278,7 @@ describe('TelegramUpdate bot mentions', () => {
       openaiUsageService as any,
       config as any,
       dictionaryRequests,
+      spellingSuggestions as any,
     );
 
     return {
@@ -278,8 +296,211 @@ describe('TelegramUpdate bot mentions', () => {
       config,
       dictionaryRequests,
       requests,
+      spellingSuggestions,
     };
   };
+
+  describe('old spellings', () => {
+    const LIST = 700;
+    const reply = (text: string, extra: any = {}) => ({
+      message_id: 41,
+      message_thread_id: 7,
+      is_topic_message: true,
+      text,
+      reply_to_message: {
+        message_id: LIST,
+        text: 'Старое написание',
+        from: { id: 900, is_bot: true },
+      },
+      ...extra,
+    });
+    const setup = (sender = 'Elvardi') => {
+      const made = makeUpdate(sender);
+      (made.ctx as any).botInfo = { id: 900, username: 'fixture_bot' };
+      made.spellingSuggestions.findByMessage.mockImplementation(
+        async (_topic, messageId) => (messageId === LIST ? { id: 5 } : null),
+      );
+      return made;
+    };
+
+    it('offers unreviewed records after a saved spelling correction', async () => {
+      const { update, ctx, dictionaryService, openaiService, ...made } =
+        setup();
+      const changes = [{ from: 'джетмах', to: 'джêтмах' }];
+      dictionaryService.applyActions.mockResolvedValueOnce({
+        unchanged: false,
+        words: [{ word: 'джêтмах', translation: 'идти', status: 'active' }],
+        spellingChanges: changes,
+      } as any);
+      openaiService.processBotMention.mockResolvedValueOnce({
+        action: 'dictionary_actions',
+        operations: [
+          { type: 'update_word', word: 'джетмах', newWord: 'джêтмах' },
+        ],
+        snapshots: [],
+      } as any);
+      made.spellingSuggestions.suggest.mockResolvedValueOnce({
+        id: 5,
+        count: 1,
+        text: '1. садика джетмах → садика джêтмах',
+      });
+      ctx.reply.mockImplementation(async (text) => ({
+        message_id: LIST,
+        text,
+        date: 1,
+      }));
+      ctx.message = {
+        message_id: 40,
+        message_thread_id: 7,
+        text: 'Баласи, исправь: джетмах — джêтмах',
+      };
+      await update.onText(ctx as any);
+      expect(made.spellingSuggestions.suggest).toHaveBeenCalledWith(
+        { chatId: -100, threadId: 7 },
+        changes,
+        { supersede: undefined },
+      );
+      expect(made.spellingSuggestions.published).toHaveBeenCalledWith(5, [
+        LIST,
+      ]);
+      expect(ctx.reply.mock.calls.at(-1)[0]).toContain('садика джêтмах');
+      expect(made.spellingSuggestions.resolve).not.toHaveBeenCalled();
+    });
+
+    it('reports the save as successful when the offer fails', async () => {
+      const { update, ctx, dictionaryService, openaiService, ...made } =
+        setup();
+      dictionaryService.applyActions.mockResolvedValueOnce({
+        unchanged: false,
+        words: [{ word: 'джêтмах', translation: 'идти', status: 'active' }],
+        spellingChanges: [{ from: 'джетмах', to: 'джêтмах' }],
+      } as any);
+      openaiService.processBotMention.mockResolvedValueOnce({
+        action: 'dictionary_actions',
+        operations: [
+          { type: 'update_word', word: 'джетмах', newWord: 'джêтмах' },
+        ],
+        snapshots: [],
+      } as any);
+      made.spellingSuggestions.suggest.mockRejectedValueOnce(new Error('db'));
+      ctx.message = { message_id: 40, text: 'Баласи, исправь джетмах' };
+      await update.onText(ctx as any);
+      const texts = ctx.reply.mock.calls.map(([text]) => text);
+      expect(texts.join()).toContain('✅ Изменения сохранены.');
+      expect(texts.join()).not.toContain('не удалось');
+    });
+
+    it('applies a reply to the list without the model and reports every outcome', async () => {
+      const { update, ctx, dictionaryService, openaiService, ...made } =
+        setup();
+      const item = (number: number) => ({ number, from: `слово ${number}` });
+      made.spellingSuggestions.resolve.mockResolvedValueOnce({
+        applied: [item(1), item(2)],
+        rejected: [item(3), item(7)],
+        skipped: [{ item: item(4), reason: 'уже исправлено' }],
+        remaining: [],
+      });
+      ctx.message = reply('все, кроме 3 и 7');
+      await update.onText(ctx as any);
+      expect(made.spellingSuggestions.resolve).toHaveBeenCalledWith(
+        5,
+        { type: 'all', except: [3, 7] },
+        {
+          userId: 42,
+          username: 'Elvardi',
+          chatId: -100,
+          threadId: 7,
+          messageId: 41,
+        },
+      );
+      const text = ctx.reply.mock.calls[0][0];
+      expect(text).toContain('Исправлено написание: 2.');
+      expect(text).toContain('Оставлено как есть: 3, 7.');
+      expect(text).toContain('• 4. «слово 4»: уже исправлено.');
+      expect(dictionaryService.invalidateCache).toHaveBeenCalled();
+      expect(openaiService.processBotMention).not.toHaveBeenCalled();
+    });
+
+    it('never applies a list without a reply to it', async () => {
+      const { update, ctx, openaiService, ...made } = setup();
+      made.spellingSuggestions.hasRecentOpen.mockResolvedValueOnce(true);
+      ctx.message = {
+        message_id: 41,
+        message_thread_id: 7,
+        text: 'Баласи, исправь все',
+      };
+      await update.onText(ctx as any);
+      expect(ctx.reply.mock.calls[0][0]).toContain('ответом на список замен');
+      expect(made.spellingSuggestions.resolve).not.toHaveBeenCalled();
+      expect(openaiService.processBotMention).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['discussion in a reply to the list', 'алти здесь другое слово'],
+      ['agreement without a command', 'все правильно'],
+    ])('keeps %s as ordinary conversation', async (_name, text) => {
+      const { update, ctx, telegramService, ...made } = setup();
+      ctx.message = reply(text);
+      await update.onText(ctx as any);
+      expect(telegramService.addMessage).toHaveBeenCalled();
+      expect(ctx.reply).not.toHaveBeenCalled();
+      expect(made.spellingSuggestions.resolve).not.toHaveBeenCalled();
+    });
+
+    it('leaves the same words alone in a reply to another bot message', async () => {
+      const { update, ctx, ...made } = setup();
+      ctx.message = reply('исправь все', {
+        reply_to_message: {
+          message_id: 12,
+          text: 'другое',
+          from: { id: 900, is_bot: true },
+        },
+      });
+      await update.onText(ctx as any);
+      expect(made.spellingSuggestions.resolve).not.toHaveBeenCalled();
+      expect(ctx.reply).not.toHaveBeenCalled();
+    });
+
+    it('asks to repeat an unclear answer and passes an addressed one to the model', async () => {
+      const { update, ctx, openaiService, ...made } = setup();
+      ctx.message = reply('исправь все, кроме последнего');
+      await update.onText(ctx as any);
+      expect(ctx.reply.mock.calls[0][0]).toContain('Не понял, какие пункты');
+      expect(openaiService.processBotMention).not.toHaveBeenCalled();
+      ctx.message = reply('Баласи, исправь садика джетмах на садика джêтмах', {
+        message_id: 42,
+      });
+      await update.onText(ctx as any);
+      expect(openaiService.processBotMention).toHaveBeenCalledTimes(1);
+      expect(made.spellingSuggestions.resolve).not.toHaveBeenCalled();
+    });
+
+    it('ignores forwarded answers', async () => {
+      const { update, ctx, ...made } = setup();
+      ctx.message = reply('исправь все', { forward_origin: {} });
+      await update.onText(ctx as any);
+      expect(made.spellingSuggestions.resolve).not.toHaveBeenCalled();
+    });
+
+    it('shows the backlog to editors only and says when nothing is left', async () => {
+      const editor = setup('Elvardi');
+      editor.ctx.message = { message_id: 50, message_thread_id: 7 };
+      await editor.update.onSpelling(editor.ctx as any);
+      expect(editor.spellingSuggestions.suggest).toHaveBeenCalledWith(
+        { chatId: -100, threadId: 7 },
+        [],
+        { supersede: true },
+      );
+      expect(editor.ctx.reply.mock.calls[0][0]).toContain('не осталось');
+      const guest = setup('guest');
+      (guest.ctx.telegram as any).getChatMember = jest.fn(async () => ({
+        status: 'member',
+      }));
+      guest.ctx.message = { message_id: 51 };
+      await guest.update.onSpelling(guest.ctx as any);
+      expect(guest.spellingSuggestions.historyChanges).not.toHaveBeenCalled();
+    });
+  });
 
   it('collects all three parts of a numbered correction list before changing the dictionary', async () => {
     const { update, ctx, openaiService, telegramService } =

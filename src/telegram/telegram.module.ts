@@ -13,7 +13,9 @@ import { SummaryReport } from './entities/summary-report.entity';
 import { BotMemory } from './entities/bot-memory.entity';
 import { DictionaryRequest } from './entities/dictionary-request.entity';
 import { BotEvent } from './entities/bot-event.entity';
+import { SpellingSuggestion } from './entities/spelling-suggestion.entity';
 import { DictionaryRequestService } from './dictionary-request.service';
+import { SpellingSuggestionService } from './spelling-suggestion.service';
 
 @Module({
   imports: [
@@ -24,6 +26,7 @@ import { DictionaryRequestService } from './dictionary-request.service';
       BotMemory,
       DictionaryRequest,
       BotEvent,
+      SpellingSuggestion,
     ]),
     OpenaiModule,
     DictionaryModule,
@@ -31,6 +34,11 @@ import { DictionaryRequestService } from './dictionary-request.service';
     FactDayModule,
     WordReviewModule,
   ],
-  providers: [TelegramService, TelegramUpdate, DictionaryRequestService],
+  providers: [
+    TelegramService,
+    TelegramUpdate,
+    DictionaryRequestService,
+    SpellingSuggestionService,
+  ],
 })
 export class TelegramModule {}

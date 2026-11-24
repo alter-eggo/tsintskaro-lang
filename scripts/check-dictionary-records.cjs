@@ -40,6 +40,15 @@ const {
 const {
   WordReviewItem,
 } = require('../src/word-review/entities/word-review-item.entity');
+const {
+  WordReviewHistory,
+} = require('../src/word-review/entities/word-review-history.entity');
+const {
+  SpellingSuggestion,
+} = require('../src/telegram/entities/spelling-suggestion.entity');
+const {
+  SpellingSuggestionService,
+} = require('../src/telegram/spelling-suggestion.service');
 
 async function main() {
   const env = { ...parseEnv(fs.readFileSync('.env', 'utf8')), ...process.env };
@@ -73,6 +82,8 @@ async function main() {
         DictionaryRequest,
         WordReviewBatch,
         WordReviewItem,
+        WordReviewHistory,
+        SpellingSuggestion,
       ],
       synchronize: true,
       logging: false,
@@ -382,9 +393,30 @@ async function main() {
     const sharedA = await seed('айтê', '1) пойдём');
     const sharedB = await seed('емах', '1) еда; 2) кушать');
     const sharedOps = [
-      { type: 'move_example', word: shared.word, target: sharedA.word, sense: 1, phrase: 'айтê иях', translation: 'пойдём покушаем' },
-      { type: 'move_example', word: shared.word, target: sharedB.word, sense: 2, phrase: 'айтê иях', translation: 'пойдём покушаем' },
-      { type: 'move_example', word: shared.word, target: sharedB.word, sense: 1, phrase: 'айтê иях', translation: 'покушаем' },
+      {
+        type: 'move_example',
+        word: shared.word,
+        target: sharedA.word,
+        sense: 1,
+        phrase: 'айтê иях',
+        translation: 'пойдём покушаем',
+      },
+      {
+        type: 'move_example',
+        word: shared.word,
+        target: sharedB.word,
+        sense: 2,
+        phrase: 'айтê иях',
+        translation: 'пойдём покушаем',
+      },
+      {
+        type: 'move_example',
+        word: shared.word,
+        target: sharedB.word,
+        sense: 1,
+        phrase: 'айтê иях',
+        translation: 'покушаем',
+      },
     ];
     await dictionary.applyActions(
       sharedOps,
@@ -397,7 +429,11 @@ async function main() {
     const sharedTarget = await repo.findOneByOrFail({ id: sharedB.id });
     assert.deepEqual(
       sharedTarget.senses.map((sense) =>
-        sense.examples.map((example) => [example.phrase, example.translation, example.sourceWordId]),
+        sense.examples.map((example) => [
+          example.phrase,
+          example.translation,
+          example.sourceWordId,
+        ]),
       ),
       [
         [['айтê иях', 'покушаем', shared.id]],
@@ -405,7 +441,8 @@ async function main() {
       ],
     );
     assert.equal(
-      (await repo.findOneByOrFail({ id: sharedA.id })).senses[0].examples[0].phrase,
+      (await repo.findOneByOrFail({ id: sharedA.id })).senses[0].examples[0]
+        .phrase,
       'айтê иях',
     );
     await assert.rejects(
@@ -597,7 +634,9 @@ async function main() {
       ),
       (error) =>
         error instanceof DictionaryPlanError &&
-        error.message.startsWith('Пункт 7 («отсутствующая запись»): Не нашёл запись') &&
+        error.message.startsWith(
+          'Пункт 7 («отсутствующая запись»): Не нашёл запись',
+        ) &&
         error.detail.startsWith('Операция №2 {"type":"update_word"'),
     );
     assert.equal(
@@ -867,6 +906,7 @@ async function main() {
       {},
       { get: () => 100 },
       requests,
+      new SpellingSuggestionService(db.getRepository(SpellingSuggestion)),
     );
     const from = { id: 42, username: 'Elvardi' };
     const context = {
@@ -998,6 +1038,110 @@ async function main() {
       }
       console.log(
         'PASS website: active-only query, aliases, new-word insert, structured/moved/deferred overwrite protection.',
+      );
+    }
+    {
+      // Old spellings: offered after a correction, changed only by an editor.
+      const spelling = new SpellingSuggestionService(
+        db.getRepository(SpellingSuggestion),
+      );
+      const topic = { chatId: -987656, threadId: 45 };
+      const head = await seed('джетмах', 'идти');
+      const school = await seed('ишкола джетмах', 'ходить в школу', {
+        source: 'etalon',
+      });
+      const visit = await seed('гхонах джетмах', 'ходить в гости');
+      const club = await seed('клуба джетмах', 'идти в клуб');
+      const cinema = await seed('гиноя джетмах', 'идти в кино');
+      const published = await seed('âpâ джетмах', 'выходить замуж');
+      await seed('кор коруна джетмâ', 'не ходи вслепую');
+      await seed('дачая джетмах', 'уехать на отдых', { status: 'deferred' });
+      await db.getRepository(WordReviewHistory).save({
+        wordId: published.id,
+        word: published.word,
+        translation: published.translation,
+        source: 'chat',
+        chatId: topic.chatId,
+      });
+      const rename = [
+        { type: 'update_word', word: head.word, newWord: 'джêтмах' },
+      ];
+      const renamed = await dictionary.applyActions(
+        rename,
+        { ...actor, messageId: 13000 },
+        await dictionary.inspectRecords(actionWords(rename)),
+      );
+      assert.deepEqual(renamed.spellingChanges, [
+        { from: 'джетмах', to: 'джêтмах' },
+      ]);
+      const offer = await spelling.suggest(topic, renamed.spellingChanges);
+      assert.equal(offer.count, 4);
+      assert(!offer.text.includes(published.word));
+      await spelling.published(offer.id, [13001, 13002]);
+      assert.equal(
+        (await repo.findOneByOrFail({ id: school.id })).word,
+        school.word,
+      );
+      assert.equal((await spelling.findByMessage(topic, 13002)).id, offer.id);
+      assert.equal(
+        await spelling.findByMessage({ ...topic, threadId: 46 }, 13002),
+        null,
+      );
+      const answer = { ...actor, ...topic, messageId: 13003 };
+      const all = { type: 'all', except: [] };
+      await assert.rejects(
+        spelling.resolve(offer.id, all, { ...answer, username: 'participant' }),
+        /Подтверждать замены/,
+      );
+      await assert.rejects(
+        spelling.resolve(offer.id, { type: 'only', numbers: [99] }, answer),
+        /нет пунктов: 99/,
+      );
+      const numberOf = async (word) =>
+        (
+          await db.getRepository(SpellingSuggestion).findOneByOrFail({
+            id: offer.id,
+          })
+        ).items.find((item) => item.from === word).number;
+      const keep = await numberOf(club.word);
+      await repo.update({ id: cinema.id }, { word: 'гинога джетмах' });
+      // Two editors answering at once must not apply the list twice.
+      const answers = await Promise.allSettled([
+        spelling.resolve(offer.id, { type: 'all', except: [keep] }, answer),
+        spelling.resolve(offer.id, all, { ...answer, messageId: 13004 }),
+      ]);
+      assert.deepEqual(answers.map((item) => item.status).sort(), [
+        'fulfilled',
+        'rejected',
+      ]);
+      const corrected = await repo.findOneByOrFail({ id: school.id });
+      assert.equal(corrected.word, 'ишкола джêтмах');
+      assert.equal(corrected.translation, school.translation);
+      assert.equal(corrected.source, 'etalon');
+      assert.equal(
+        (await repo.findOneByOrFail({ id: visit.id })).word,
+        'гхонах джêтмах',
+      );
+      for (const [id, word] of [
+        [cinema.id, 'гинога джетмах'],
+        [published.id, published.word],
+      ])
+        assert.equal((await repo.findOneByOrFail({ id })).word, word);
+      const propagated = await history.findBy({
+        operation: 'spelling_propagation',
+      });
+      assert.equal(propagated.length, 1);
+      assert.equal(propagated[0].before.length, propagated[0].after.length);
+      const backlog = await spelling.suggest(
+        topic,
+        (await spelling.historyChanges()).filter(
+          (change) => change.from === 'джетмах',
+        ),
+        { supersede: true },
+      );
+      assert.equal(backlog.text.includes('гинога джетмах'), true);
+      console.log(
+        'PASS old spellings: unreviewed records only, editor confirmation, concurrent answers, later edits kept, history saved, backlog.',
       );
     }
     console.log(

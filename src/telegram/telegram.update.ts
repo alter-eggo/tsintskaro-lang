@@ -13,7 +13,12 @@ import {
   DictionaryEntry,
   DictionaryService,
 } from '../dictionary/dictionary.service';
-import { TranslationEditForbiddenError } from '../dictionary/translation-permissions';
+import {
+  canEditTranslations,
+  SpellingConfirmForbiddenError,
+  TranslationEditForbiddenError,
+} from '../dictionary/translation-permissions';
+import { SpellingChange } from '../dictionary/spelling-changes';
 import {
   BotDictionaryContextEntry,
   OpenaiService,
@@ -63,6 +68,8 @@ import {
 } from './dictionary-request.service';
 import { itemRecordNames } from './dictionary-request-content';
 import { canManageOthersDrafts } from './draft-permissions';
+import { formatNumbers, parseSpellingCommand } from './spelling-command';
+import { SpellingSuggestionService } from './spelling-suggestion.service';
 import { DictionaryRequest } from './entities/dictionary-request.entity';
 import { BotEventRoute } from './entities/bot-event.entity';
 import { Word } from '../dictionary/entities/word.entity';
@@ -156,6 +163,7 @@ export class TelegramUpdate implements OnModuleInit {
     private openaiUsageService: OpenaiUsageService,
     private config: ConfigService,
     private dictionaryRequests: DictionaryRequestService,
+    private spellingSuggestions: SpellingSuggestionService,
   ) {
     this.threshold = this.config.get('messageThreshold') || 100;
     this.logger.log(`Bot initialized with threshold: ${this.threshold}`);
@@ -245,6 +253,10 @@ export class TelegramUpdate implements OnModuleInit {
       { command: 'memoryedit', description: 'Изменить запись памяти' },
       { command: 'memorydel', description: 'Удалить запись памяти' },
       { command: 'threadid', description: 'Показать chat_id и thread_id' },
+      {
+        command: 'spelling',
+        description: 'Старые написания в неразобранных выражениях',
+      },
       {
         command: 'botlog',
         description: 'Почему бот ответил или промолчал в этой теме',
@@ -382,6 +394,20 @@ export class TelegramUpdate implements OnModuleInit {
       original.forward_from_chat ||
       original.sender_chat,
     );
+    if (
+      !forwarded &&
+      message.message_id != null &&
+      (await this.handleSpellingAnswer(ctx, {
+        text,
+        username,
+        messageId: message.message_id,
+        threadId: threadId ?? null,
+        sentAt: message.date ? new Date(message.date * 1000) : new Date(),
+        replyToBotMessageId: isReplyToBot ? reply?.message_id : undefined,
+        addressed,
+      }))
+    )
+      return;
     let silentReason = forwarded
       ? 'пересланное сообщение или сообщение от имени чата'
       : 'нет обращения к боту';
@@ -517,6 +543,186 @@ export class TelegramUpdate implements OnModuleInit {
     if (count >= this.threshold) {
       await this.generateReport(ctx);
     }
+  }
+
+  /**
+   * Answer to a list of old spellings. Only a reply to that list changes
+   * records: one answer can rename many, so a list is never guessed.
+   */
+  private async handleSpellingAnswer(
+    ctx: Context,
+    input: {
+      text: string;
+      username: string;
+      messageId: number;
+      threadId: number | null;
+      sentAt: Date;
+      replyToBotMessageId?: number;
+      addressed: boolean;
+    },
+  ): Promise<boolean> {
+    const command = parseSpellingCommand(input.text);
+    // An addressed free-form correction belongs to the model.
+    if (!command || (command === 'invalid' && input.addressed)) return false;
+    const chatId = ctx.chat!.id;
+    const topic = { chatId, threadId: input.threadId };
+    let reply: string;
+    try {
+      if (input.replyToBotMessageId == null) {
+        // An open correction list keeps its own answers.
+        if (
+          !input.addressed ||
+          command === 'invalid' ||
+          command.type !== 'all' ||
+          (
+            await this.dictionaryRequests.openDrafts(
+              `${chatId}:${input.threadId ?? 0}:`,
+            )
+          ).length ||
+          !(await this.spellingSuggestions.hasRecentOpen(topic))
+        )
+          return false;
+        this.trace(ctx, 'draft', 'замены написания: нужен ответ на список');
+        await this.replyAndRemember(
+          ctx,
+          'Ничего не изменено. Чтобы исправить написание, отправь это же ответом на список замен.',
+          { reply_parameters: { message_id: input.messageId } },
+        );
+        return true;
+      }
+      const suggestion = await this.spellingSuggestions.findByMessage(
+        topic,
+        input.replyToBotMessageId,
+      );
+      if (!suggestion) return false;
+      await this.rememberContextMessage({
+        chatId,
+        threadId: input.threadId,
+        telegramMessageId: input.messageId,
+        text: input.text,
+        username: input.username,
+        isBot: false,
+        sentAt: input.sentAt,
+      });
+      if (command === 'invalid')
+        reply =
+          'Не понял, какие пункты менять. Словарь не изменён. Ответь на список: «исправь все», «все, кроме 3 и 7», «исправь 1, 2, 5–9» или «не надо».';
+      else {
+        const result = await this.spellingSuggestions.resolve(
+          suggestion.id,
+          command,
+          {
+            userId: ctx.from!.id,
+            username: this.dictionarySenderUsername(ctx),
+            chatId,
+            threadId: input.threadId,
+            messageId: input.messageId,
+          },
+        );
+        if (result.applied.length) this.dictionaryService.invalidateCache();
+        reply = [
+          result.applied.length
+            ? `✅ Исправлено написание: ${result.applied.length}. Переводы не менялись, история сохранена.`
+            : 'Словарь не изменён.',
+          ...(result.rejected.length
+            ? [
+                `Оставлено как есть: ${formatNumbers(result.rejected.map((item) => item.number))}.`,
+              ]
+            : []),
+          ...(result.skipped.length
+            ? [
+                'Пропущено:',
+                ...result.skipped.map(
+                  ({ item, reason }) =>
+                    `• ${item.number}. «${item.from}»: ${reason}.`,
+                ),
+              ]
+            : []),
+          ...(result.remaining.length
+            ? [
+                `Ждут ответа: ${formatNumbers(result.remaining)}. Ответь на тот же список.`,
+              ]
+            : []),
+        ].join('\n');
+      }
+      this.trace(ctx, 'draft', `замены написания: ${reply}`);
+    } catch (error) {
+      const expected =
+        error instanceof DictionaryContentError ||
+        error instanceof SpellingConfirmForbiddenError;
+      if (!expected) this.logger.error('Spelling answer failed', error);
+      reply = expected
+        ? error.message
+        : 'Не удалось исправить написание. Ничего не изменено; повтори ответ.';
+      this.trace(
+        ctx,
+        expected ? 'draft' : 'error',
+        `замены написания: ${reply}`,
+      );
+    }
+    for (const chunk of this.chunkBotAnswer(reply))
+      await this.replyAndRemember(ctx, chunk, {
+        reply_parameters: { message_id: input.messageId },
+      });
+    return true;
+  }
+
+  /** Publish unreviewed records that still use an old spelling, if any. */
+  private async offerSpellings(
+    ctx: Context,
+    changes: SpellingChange[],
+    threadId: number | null,
+    options: { supersede?: boolean; messageId?: number } = {},
+  ): Promise<boolean> {
+    const offer = await this.spellingSuggestions.suggest(
+      { chatId: ctx.chat!.id, threadId },
+      changes,
+      { supersede: options.supersede },
+    );
+    if (!offer) return false;
+    const messageIds: number[] = [];
+    try {
+      for (const chunk of this.chunkBotAnswer(offer.text)) {
+        const sent = await this.replyAndRemember(
+          ctx,
+          chunk,
+          options.messageId == null
+            ? {}
+            : { reply_parameters: { message_id: options.messageId } },
+        );
+        if (sent?.message_id != null) messageIds.push(sent.message_id);
+      }
+    } finally {
+      // A list nobody can see must not be confirmed by «исправь все».
+      await this.spellingSuggestions.published(offer.id, messageIds);
+    }
+    this.trace(ctx, 'draft', `предложено замен написания: ${offer.count}`);
+    return true;
+  }
+
+  @Command('spelling')
+  async onSpelling(@Ctx() ctx: Context) {
+    if (this.isPrivateChat(ctx)) {
+      await ctx.reply('Этот бот работает только в групповых чатах.');
+      return;
+    }
+    if (
+      !canEditTranslations(this.dictionarySenderUsername(ctx)) &&
+      !(await this.requireAdmin(ctx))
+    )
+      return;
+    const message = ctx.message as { message_thread_id?: number };
+    const offered = await this.offerSpellings(
+      ctx,
+      await this.spellingSuggestions.historyChanges(),
+      message.message_thread_id ?? null,
+      { supersede: true },
+    );
+    if (!offered)
+      await this.replyAndRemember(
+        ctx,
+        'Старых написаний в неразобранных выражениях не осталось.',
+      );
   }
 
   /**
@@ -1076,6 +1282,18 @@ export class TelegramUpdate implements OnModuleInit {
             : { reply_parameters: { message_id: messageId } }),
         });
       }
+      if (batch.spellingChanges?.length)
+        await this.offerSpellings(ctx, batch.spellingChanges, threadId, {
+          messageId,
+        }).catch((error) => {
+          // The edits are saved; /spelling can show the same list later.
+          this.logger.error('Could not offer spelling corrections', error);
+          this.trace(
+            ctx,
+            'error',
+            'не удалось показать список замен написания',
+          );
+        });
     } catch (error) {
       const message = saved
         ? 'Изменения сохранены, но не удалось отправить результат. Повтори команду: дубликат не появится.'

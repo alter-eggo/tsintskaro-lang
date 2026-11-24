@@ -29,3 +29,19 @@ export function assertCanEditTranslations(
 ): void {
   if (!canEditTranslations(username)) throw new TranslationEditForbiddenError();
 }
+
+export const SPELLING_CONFIRM_DENIED =
+  'Подтверждать замены написания могут только @joanofarc74, @ekaterina_karaasheva, @Elvardi и @aalxnv. Ничего не изменено.';
+
+export class SpellingConfirmForbiddenError extends Error {
+  constructor() {
+    super(SPELLING_CONFIRM_DENIED);
+  }
+}
+
+/** One answer can rename many records, so it needs an editor. */
+export function assertCanConfirmSpelling(
+  username: string | null | undefined,
+): void {
+  if (!canEditTranslations(username)) throw new SpellingConfirmForbiddenError();
+}
