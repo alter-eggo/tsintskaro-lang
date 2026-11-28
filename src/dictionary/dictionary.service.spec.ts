@@ -604,3 +604,36 @@ describe('DictionaryService explicit translation replacement', () => {
     },
   );
 });
+
+describe('DictionaryService record inspection', () => {
+  it('finds a record typed with a Latin lookalike letter and names its real spelling', async () => {
+    const row = {
+      id: 1656,
+      word: 'чâcмах',
+      translation: 'резать',
+      status: 'active',
+      senses: null,
+    };
+    const getMany = jest.fn(async () => [row]);
+    const where = jest.fn(() => ({ getMany }));
+    const repo = {
+      find: jest.fn(async () => []),
+      createQueryBuilder: jest.fn(() => ({ where })),
+    };
+    const service = new DictionaryService(repo as any);
+    const [found, missing] = await service.inspectRecords([
+      'чâсмах',
+      'чâсмахлар',
+    ]);
+    expect(found).toMatchObject({
+      word: 'чâcмах',
+      requested: 'чâсмах',
+      record: { word: 'чâcмах', translation: 'резать' },
+    });
+    expect(missing).toMatchObject({ word: 'чâсмахлар', record: null });
+    expect(where).toHaveBeenCalledWith(
+      `translate(lower(word.word), 'aceopxy', 'асеорху') IN (:...folded)`,
+      { folded: ['чâсмах', 'чâсмахлар'] },
+    );
+  });
+});

@@ -27,18 +27,42 @@ function splitItems(text: string) {
 
 /**
  * Review batches render items as «N. запись — перевод», so the text before the
- * first « — » names the existing record exactly, even a malformed one.
+ * first « — » names the existing record exactly, even a malformed one. No
+ * record contains quotes, so «2) есть слово "Авас" с примером "x — y"» is a
+ * remark, not a record.
  */
 export function itemRecordNames(
   text: string,
 ): { item: number; word: string }[] {
   return [
-    ...text.matchAll(/^[ \t]*(\d+)[.)][ \t]+([^\n]+?)[ \t]+—[ \t]/gm),
+    ...text.matchAll(/^[ \t]*(\d+)[.)][ \t]+([^\n"«»„“”]+?)[ \t]+—[ \t]/gm),
   ].map((match) => ({ item: Number(match[1]), word: match[2] }));
+}
+
+/**
+ * Numbered points addressed to the bot that name no record («Баласи, 1) сначала
+ * добавь тûчûш») explain the list; their numbers are not list items.
+ */
+export function isListRemark(text: string): boolean {
+  return splitItems(text).items.length > 0 && !itemRecordNames(text).length;
 }
 
 export function numberedItems(text: string): number[] {
   return splitItems(text).items.map((item) => item.number);
+}
+
+/**
+ * A correction list answers a review batch, so its items name records the way
+ * the batch prints them: «N. запись — перевод». Numbered meanings of one word
+ * («добавь чâмûр - 1. раствор\n2. грязь») are an ordinary request: the model
+ * handles it at once instead of waiting for «Готово».
+ */
+export function looksLikeCorrectionList(text: string): boolean {
+  const { heading, items } = splitItems(text);
+  if (!items.length) return false;
+  // Meaning 1 written right after the word in the request line.
+  if (/(?:^|[\s:—–-])1[.)]\s/.test(heading.replace(ADDRESS, ''))) return false;
+  return itemRecordNames(text).length * 2 >= items.length;
 }
 
 function explicitlyAddressed(part: DictionaryRequestPart): boolean {
@@ -50,7 +74,18 @@ function explicitlyAddressed(part: DictionaryRequestPart): boolean {
 export function requestContent(request: DictionaryRequest) {
   const parsed = [...request.parts]
     .sort((a, b) => a.messageId - b.messageId)
-    .map((part) => ({ part, ...splitItems(part.text) }));
+    .map((part) => {
+      const remark =
+        !part.clarification &&
+        explicitlyAddressed(part) &&
+        isListRemark(part.text);
+      // Lists saved before remarks were recognised keep them as items; read
+      // them as clarifications now.
+      return {
+        part: remark ? { ...part, clarification: true } : part,
+        ...splitItems(part.text),
+      };
+    });
   const start = parsed.findIndex(
     ({ part, items }) =>
       !part.clarification && explicitlyAddressed(part) && items.length > 0,

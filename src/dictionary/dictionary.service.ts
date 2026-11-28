@@ -23,7 +23,13 @@ import {
   dictionaryWord,
   parseDictionaryActions,
 } from './dictionary-actions';
-import { SpellingChange, spellingChanges } from './spelling-changes';
+import {
+  CYRILLIC_LOOKALIKES,
+  foldLookalikes,
+  LATIN_LOOKALIKES,
+  SpellingChange,
+  spellingChanges,
+} from './spelling-changes';
 import { compareTsintskaroWords } from './tsintskaro-alphabet';
 import { assertCanEditTranslations } from './translation-permissions';
 
@@ -128,9 +134,37 @@ export class DictionaryService {
     const rows = names.length
       ? await this.wordRepo.find({ where: { word: In(names) } })
       : [];
+    // About 250 records were typed with Latin «c», «p», «o»… among Cyrillic
+    // letters. «чâсмах» must find the record saved as «чâcмах», or the model
+    // asks editors about a letter they cannot see.
+    const folded = [
+      ...new Set(
+        names
+          .filter((name) => !rows.some((row) => row.word === name))
+          .map(foldLookalikes),
+      ),
+    ];
+    const lookalikes = folded.length
+      ? await this.wordRepo
+          .createQueryBuilder('word')
+          .where(
+            `translate(lower(word.word), '${LATIN_LOOKALIKES}', '${CYRILLIC_LOOKALIKES}') IN (:...folded)`,
+            { folded },
+          )
+          .getMany()
+      : [];
     return names.map((word) => {
       const row = rows.find((row) => row.word === word);
-      return inspectDictionaryRecord(word, row);
+      if (row) return inspectDictionaryRecord(word, row);
+      const same = lookalikes.filter(
+        (candidate) => foldLookalikes(candidate.word) === foldLookalikes(word),
+      );
+      return same.length === 1
+        ? {
+            ...inspectDictionaryRecord(same[0].word, same[0]),
+            requested: word,
+          }
+        : inspectDictionaryRecord(word);
     });
   }
 
@@ -262,7 +296,7 @@ export class DictionaryService {
       });
       if (saved.word.word !== action.word)
         throw new DictionaryContentError(
-          `Уточни написание: «${action.word}» совпадает с другой записью. Ничего не изменено.`,
+          `Уточни написание: «${action.word}» совпадает с записью «${saved.word.word}». Ничего не изменено.`,
         );
     } else if (action.type === 'keep_word') {
       // A checked, explicitly unchanged item still participates in batch coverage.

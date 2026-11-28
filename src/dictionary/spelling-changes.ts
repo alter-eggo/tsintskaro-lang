@@ -23,9 +23,12 @@ const LOOKALIKES: Record<string, string> = {
   x: 'х',
   y: 'у',
 };
+/** The same pairs for SQL translate(): letter N of one is letter N of the other. */
+export const LATIN_LOOKALIKES = Object.keys(LOOKALIKES).join('');
+export const CYRILLIC_LOOKALIKES = Object.values(LOOKALIKES).join('');
 
 /** One letter for one letter, so offsets survive; diacritics stay significant. */
-function foldLookalikes(text: string): string {
+export function foldLookalikes(text: string): string {
   return text
     .toLowerCase()
     .replace(/[aceopxy]/g, (letter) => LOOKALIKES[letter]);

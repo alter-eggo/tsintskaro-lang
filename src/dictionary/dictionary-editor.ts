@@ -246,7 +246,9 @@ export class DictionaryEditor {
             }
             if (!alsoExample || existing)
               throw new DictionaryContentError(
-                'Запись уже перенесена. Для изменения перевода используй команду изменения примера.',
+                existing && !sameText(existing.phrase, phrase)
+                  ? `Запись уже перенесена в пример «${existing.phrase}». Вторую форму выражения добавь отдельным примером (add_example) к тому же значению.`
+                  : 'Запись уже перенесена. Для изменения перевода используй команду изменения примера.',
               );
           }
           if (existing && !sameText(existing.translation, translation))

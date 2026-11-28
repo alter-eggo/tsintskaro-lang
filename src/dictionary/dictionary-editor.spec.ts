@@ -88,3 +88,63 @@ describe('dictionary example spelling corrections', () => {
     expect(audits).toHaveLength(0);
   });
 });
+
+describe('moving one record into two examples', () => {
+  it('names the first example and points to add_example for the second form', async () => {
+    // Edik's item 13: «âр (саят, джŷн» → «âр саат» and «âр джŷн».
+    const rows: any[] = [
+      {
+        id: 127,
+        word: 'âр',
+        status: 'active',
+        translation: 'каждый',
+        senses: [{ translation: 'каждый', examples: [] }],
+      },
+      {
+        id: 4505,
+        word: 'âр (саят, джŷн',
+        status: 'active',
+        translation: 'каждый (час, день...)',
+        senses: null,
+      },
+    ];
+    const manager = {
+      transaction: async (work) =>
+        work({
+          query: async () => [],
+          getRepository: (entity) =>
+            entity === Word
+              ? {
+                  findOne: async ({ where }) =>
+                    rows.find((row) => row.word === where.word) ?? null,
+                  count: async () => 0,
+                  save: async () => undefined,
+                }
+              : {
+                  findOne: async () => null,
+                  create: (value) => value,
+                  save: async () => undefined,
+                },
+        }),
+    };
+    const editor = new DictionaryEditor({ manager } as any);
+    const actor = { userId: 42, username: 'Elvardi', canRemoveEntry: true };
+    const move = (phrase: string, translation: string) =>
+      editor.apply(
+        {
+          type: 'move_example',
+          word: 'âр (саят, джŷн',
+          target: 'âр',
+          sense: 1,
+          phrase,
+          translation,
+        },
+        actor,
+      );
+    await move('âр саат', 'каждый час');
+    expect(rows[1].status).toBe('embedded');
+    await expect(move('âр джŷн', 'каждый день')).rejects.toThrow(
+      'Запись уже перенесена в пример «âр саат». Вторую форму выражения добавь отдельным примером (add_example) к тому же значению.',
+    );
+  });
+});

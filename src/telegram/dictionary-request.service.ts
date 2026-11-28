@@ -3,7 +3,12 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, In, Repository } from 'typeorm';
 import { DictionaryContentError } from '../dictionary/dictionary-content';
 import { DictionaryRequest } from './entities/dictionary-request.entity';
-import { numberedItems, requestContent } from './dictionary-request-content';
+import {
+  isListRemark,
+  looksLikeCorrectionList,
+  numberedItems,
+  requestContent,
+} from './dictionary-request-content';
 export {
   numberedItems,
   requestItems,
@@ -65,12 +70,16 @@ export class DictionaryRequestService {
     const { clean, finish, cancel } = listCommand(input.text);
     const start =
       input.addressed &&
-      numberedItems(clean).length > 0 &&
+      looksLikeCorrectionList(clean) &&
       (/^(?:\d+[.)]\s)/.test(clean) ||
         /(?:исправ|коррект|внес|добав|измени|перенес|удали|словар|итог)/i.test(
           clean,
         ));
-    const hasItems = numberedItems(clean).length > 0;
+    // «Баласи, 1) сначала добавь тûчûш» answers or explains a list; its
+    // numbers must not become list items 1 and 2.
+    const hasItems =
+      numberedItems(clean).length > 0 &&
+      !(input.addressed && isListRemark(clean));
     // Ordinary conversation must never be captured just because a draft is open.
     if (!input.addressed && /^@\w+/.test(input.text.trim()))
       return ignored('сообщение адресовано участнику, а не боту');

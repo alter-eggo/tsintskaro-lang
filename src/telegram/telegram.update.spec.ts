@@ -534,6 +534,33 @@ describe('TelegramUpdate bot mentions', () => {
     for (const part of parts) expect(sent).toContain(part);
   });
 
+  it.each([
+    // Real request from the chat, 2026-11-27: the word goes first, then its meanings.
+    'Баласи, добавь чâмûрлâнмах - 1. засучить рукава( усердно браться за дело), фразеологизм\n2. подворачивать рукава, глагол',
+    'Баласи, добавь чâмûр:\n1. раствор\n2. грязь',
+  ])(
+    'sends numbered meanings of one word to the model without a list: %s',
+    async (text) => {
+      const { update, ctx, openaiService, requests } = makeUpdate('Zhanna');
+      ctx.message = {
+        message_id: 100,
+        text,
+        from: ctx.from,
+        message_thread_id: 44,
+      };
+      await update.onText(ctx as any);
+      expect(requests).toHaveLength(0);
+      expect(openaiService.processBotMention).toHaveBeenCalledTimes(1);
+      expect(
+        (openaiService.processBotMention as jest.Mock).mock.calls[0][0],
+      ).toBe(text);
+      expect(ctx.reply).not.toHaveBeenCalledWith(
+        expect.stringContaining('Получено частей'),
+        expect.anything(),
+      );
+    },
+  );
+
   it('does not treat the forum topic root as a reply when collecting and finishing a list', async () => {
     const { update, ctx, openaiService, telegramService } =
       makeUpdate('Elvardi');
@@ -785,7 +812,13 @@ describe('TelegramUpdate bot mentions', () => {
 
     it('selects the list by replying to its author and adds missing items', async () => {
       const { update, ctx, openaiService, requests } = makeUpdate('AAlxnv');
-      await send(update, ctx, edik, 100, 'Баласи, исправь:\n1. А\n3. В');
+      await send(
+        update,
+        ctx,
+        edik,
+        100,
+        'Баласи, исправь:\n1. А — а\n3. В — в',
+      );
       await send(update, ctx, katya, 101, 'Баласи, исправь:\n1. другой — Б');
       await send(update, ctx, ctx.from, 102, 'Готово 3');
       expect(ctx.reply).toHaveBeenLastCalledWith(
@@ -881,6 +914,30 @@ describe('TelegramUpdate bot mentions', () => {
         );
       },
     );
+
+    it('reads a numbered answer to the bot question as a clarification, not items 1 and 2', async () => {
+      const { update, ctx, openaiService, requests } = makeUpdate('Elvardi');
+      (ctx as any).openaiService = openaiService;
+      await askQuestion(update, ctx);
+      const answer =
+        '1) Нужно сначала исправить/добавить «тûчûш».\n\n2) В словаре есть слово "Авас" со значением Перевода - "1) настроение;" и примером "авасынан этмах — делать с настроением", в этом слове пример «авасынан этмах» нужно исправить на «авасынан êтмах».';
+      await send(update, ctx, edik, 102, answer, toQuestion);
+      const calls = (openaiService.processBotMention as jest.Mock).mock.calls;
+      expect(calls).toHaveLength(2);
+      expect(calls[1][0]).toContain('1. А — а\n2. Б — б');
+      expect(calls[1][0]).toContain(`Уточнение редактора:\n${answer}`);
+      expect(calls[1][4].requestItems).toEqual([1, 2]);
+      expect(requests[0].parts.at(-1)).toMatchObject({
+        messageId: 102,
+        clarification: true,
+      });
+      // Only the list itself was acknowledged as a part.
+      expect(
+        (ctx.reply as jest.Mock).mock.calls.filter(([text]) =>
+          String(text).startsWith('Получено частей'),
+        ),
+      ).toHaveLength(1);
+    });
 
     it('keeps a rejected list ready and accepts a plain reply to the error', async () => {
       const { update, ctx, openaiService, requests } = makeUpdate('AAlxnv');
