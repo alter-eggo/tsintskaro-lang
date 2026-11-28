@@ -19,6 +19,7 @@ import {
   DICTIONARY_ACTIONS_SCHEMA,
   DictionaryAction,
   DictionarySnapshot,
+  dictionarySnapshot,
   dictionaryWord,
   parseDictionaryActions,
   assertRequestCoverage,
@@ -292,6 +293,35 @@ const DISCUSSION_ANALYSIS_RESPONSE_FORMAT = {
   },
 } as const;
 
+/**
+ * The model often names an existing record in Cyrillic («âрдâ») while the
+ * record is saved with a Latin letter («âpдâ»). Point such names at the saved
+ * record, unless another operation of the plan renames a record to exactly
+ * that spelling (then later operations mean the new name).
+ */
+export function useRecordSpellings(
+  operations: DictionaryAction[],
+  lookalikes: Map<string, string>,
+): void {
+  if (!lookalikes.size) return;
+  const renamedBy = new Map<string, DictionaryAction>();
+  for (const operation of operations)
+    if (operation.type === 'update_word' && operation.newWord)
+      renamedBy.set(dictionaryWord(operation.newWord), operation);
+  const saved = (name: string, operation: DictionaryAction) => {
+    const key = dictionaryWord(name);
+    const real = lookalikes.get(key);
+    const renamer = renamedBy.get(key);
+    return real && (!renamer || renamer === operation) ? real : name;
+  };
+  for (const operation of operations) {
+    if (operation.type === 'add_word') continue;
+    operation.word = saved(operation.word, operation);
+    if ('target' in operation && operation.target)
+      operation.target = saved(operation.target, operation);
+  }
+}
+
 @Injectable()
 export class OpenaiService {
   private readonly logger = new Logger(OpenaiService.name);
@@ -388,7 +418,7 @@ ${BOT_TIME_INSTRUCTION}
 «Баласи, исправь» со списком и редакторскими комментариями — явная просьба выполнить перечисленные правки. Редакторский комментарий описывает желаемый результат и имеет приоритет перед старым переводом слева. Если написано «выражение — старый перевод, комментарий — новый перевод; перенести как пример», передай новый перевод в move_example.translation. Не пропускай это исправление и не сохраняй старый перевод. Служебные слова «комментарий», «не имеет самостоятельного значения», «перенести» в перевод не включай. «Перенести как пример слова …» означает move_example. Если указан новый перевод выражения, используй его. Номер целевого значения бери из явного указания, однозначного текущего контекста или единственного подходящего значения записи. Если подходит несколько значений, уточни выбор; не назначай автоматически первое. Не требуй номер, если выбор уже однозначен.
 
 Перед возвратом списка сверь каждый пункт текущей просьбы с operations: новое написание, новый перевод и перенос должны быть отражены; не добавляй ненужных действий. Используй термин «запись слова», а не «статья». Не выдумывай переводы, примеры или части речи. Тип записи (фразеологизм, пословица/поговорка) не является частью речи. Сохраняй все явно указанные значения, диакритику и написание; поля word/target/newWord в нижнем регистре. При переносе не меняй часть речи основного слова по русскому переводу примера.
-Латинские a, c, e, o, p, x, y среди русских букв цинцкарского слова — опечатка набора, а не другая буква: «чâcмах» с латинской c и «чâсмах» — одна запись. Не спрашивай о таких буквах редактора; в операциях пиши написание из найденной записи. Если выражение из одной записи становится двумя примерами («âр (саят, джŷн» → «âр саат» и «âр джŷн»), первый пример делай move_example, второй — add_example к тому же значению.
+Латинские a, c, e, o, p, x, y среди русских букв цинцкарского слова — опечатка набора, а не другая буква: «чâcмах» с латинской c и «чâсмах» — одна запись. Не спрашивай о таких буквах редактора; в операциях пиши написание из найденной записи. Если редактор просит заменить латинскую букву на русскую, сделай update_word: в word написание записи, в newWord русское; следующие операции пункта пиши уже с новым написанием. Если выражение из одной записи становится двумя примерами («âр (саят, джŷн» → «âр саат» и «âр джŷн»), первый пример делай move_example, второй — add_example к тому же значению.
 Если у значений разные явно указанные части речи, сохрани каждый перевод отдельно через set_sense и каждую помету через set_sense_pos с тем же номером. Не включай часть речи в текст перевода. Пометы «фразеологизм», «пословица/поговорка» сохраняй через set_kind, не добавляй их в word или translation.
 Исправление и перенос никогда не разбивай на удаление старой записи и попытку добавить новую. Сначала найди все исходные и целевые записи. Если для исправления/переноса запись не найдена, не возвращай delete_word и не применяй остальные пункты: спроси точное написание и покажи только действительно найденные варианты. Создать отсутствующее основное слово можно лишь по явной просьбе редактора. Уточнение редактора продолжает весь исходный список, а не только последний пункт.
 ${options.requestItems ? `Это полный собранный список из ${options.requestItems.length} пунктов. Для КАЖДОЙ операции укажи sourceItem — исходный номер пункта из списка [${options.requestItems.join(', ')}]. Несколько операций для одного пункта имеют один sourceItem. Для явно неизменённых пунктов используй keep_word. ${options.skipDoubtful ? 'Редактор разрешил пропустить сомнительные пункты. Это отменяет правила выше о вопросе при неясном пункте или ненайденной записи: вопросов не задавай. Для каждого неясного пункта верни keep_word с исходной записью пункта и reason — коротко, что неясно. Все остальные пункты выполни.' : 'Если хотя бы один пункт неясен, верни вопрос без каких-либо операций.'} ${options.clarificationQuestion ? `Предыдущий вопрос к этому списку: ${options.clarificationQuestion}` : ''}` : 'Для ненумерованной просьбы sourceItem=null.'}
@@ -502,6 +532,9 @@ ${options.readOnly ? 'Это пересланное сообщение или с
     const inspected = new Map<string, DictionarySnapshot>(
       preInspected.map(({ word, version }) => [word, { word, version }]),
     );
+    // «âрдâ» typed in Cyrillic → the record «âpдâ» with a Latin «p».
+    const lookalikes = new Map<string, string>();
+    let lastProblem = '';
     for (let round = 0; round <= maxToolRounds + 1; round += 1) {
       const toolsAvailable = round < maxToolRounds && toolCallsExecuted < 64;
       if (!toolsAvailable && !repaired) {
@@ -561,7 +594,11 @@ ${options.readOnly ? 'Это пересланное сообщение или с
         for (const toolCall of toolCalls) {
           let toolResult: Record<string, unknown>;
           if (toolsAvailable && toolCallsExecuted < 64) {
-            toolResult = await this.executeBotReadTool(toolCall, inspected);
+            toolResult = await this.executeBotReadTool(
+              toolCall,
+              inspected,
+              lookalikes,
+            );
             toolCallsExecuted += 1;
           } else {
             toolResult = {
@@ -610,6 +647,7 @@ ${options.readOnly ? 'Это пересланное сообщение или с
             try {
               assertRequestCoverage(result.operations, expectedItems);
             } catch (error) {
+              lastProblem = error.message;
               messages.push(...response.output, {
                 role: 'user',
                 content: `${error.message} Верни полный план с sourceItem для каждого пункта либо конкретный уточняющий вопрос. Ничего ещё не сохранено.`,
@@ -617,19 +655,28 @@ ${options.readOnly ? 'Это пересланное сообщение или с
               continue;
             }
           }
+          useRecordSpellings(result.operations, lookalikes);
           const names = actionWords(result.operations);
-          if (names.some((word) => !inspected.has(word))) {
+          const unread = names.filter((word) => !inspected.has(word));
+          if (unread.length) {
+            const list = unread.map((word) => `«${word}»`).join(', ');
+            lastProblem = `не проверены записи ${list}`;
             messages.push(...response.output, {
               role: 'user',
-              content:
-                'Перед изменениями не проверены все записи. Вызови inspect_dictionary_records для всех исходных и целевых слов, затем верни полный список операций или конкретный вопрос.',
+              content: `Перед изменениями не проверены записи: ${list}. Вызови для них inspect_dictionary_records (это же нужно для нового написания при переименовании), затем верни полный список операций или конкретный вопрос.`,
             });
             continue;
           }
           result.snapshots = names.map((word) => inspected.get(word)!);
           const problem = await savePlan?.(result);
           // One wrong operation must not throw away a long list: let the model fix it.
-          if (problem && planRepairs < 2 && round <= maxToolRounds) {
+          // A 150-operation list can hit several unrelated wrong operations.
+          if (problem) lastProblem = problem;
+          if (
+            problem &&
+            planRepairs < (expectedItems ? 4 : 2) &&
+            round <= maxToolRounds
+          ) {
             planRepairs += 1;
             messages.push(...response.output, {
               role: 'user',
@@ -649,6 +696,11 @@ ${options.readOnly ? 'Это пересланное сообщение или с
       });
     }
 
+    if (expectedItems)
+      return {
+        action: 'reply',
+        message: `Список не применён: не успел собрать проверенный план${lastProblem ? ` (${lastProblem.replace(/[.\s]+$/, '')})` : ''}. Словарь не изменён. Ответь на это сообщение, и я проверю список заново.`,
+      };
     if (/(?:ты\s+тут|ты\s+здесь|на\s+связи)/i.test(text)) {
       return { action: 'reply', message: 'Да, я здесь и читаю сообщения.' };
     }
@@ -668,6 +720,7 @@ ${options.readOnly ? 'Это пересланное сообщение или с
   private async executeBotReadTool(
     toolCall: ResponseFunctionToolCall,
     inspected: Map<string, DictionarySnapshot>,
+    lookalikes = new Map<string, string>(),
   ): Promise<Record<string, unknown>> {
     if (toolCall.name === 'inspect_dictionary_records') {
       const args = this.parseJsonObject(toolCall.arguments);
@@ -680,8 +733,15 @@ ${options.readOnly ? 'Это пересланное сообщение или с
       const records = await this.dictionaryService.inspectRecords(
         args.words.map((word) => dictionaryWord(word)),
       );
-      for (const { word, version } of records)
-        inspected.set(word, { word, version });
+      for (const entry of records) {
+        inspected.set(entry.word, { word: entry.word, version: entry.version });
+        // The exact requested spelling has no record of its own, so a rename
+        // «чâcмах» → «чâсмах» can target it.
+        if ('requested' in entry && entry.requested) {
+          inspected.set(entry.requested, dictionarySnapshot(entry.requested));
+          lookalikes.set(entry.requested, entry.word);
+        }
+      }
       return {
         records: records.map((entry) => ({
           word: entry.word,

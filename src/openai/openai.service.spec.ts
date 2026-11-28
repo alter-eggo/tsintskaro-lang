@@ -1,4 +1,4 @@
-import { OpenaiService } from './openai.service';
+import { OpenaiService, useRecordSpellings } from './openai.service';
 
 describe('OpenaiService requests', () => {
   const completion = (content: string) => ({
@@ -511,6 +511,73 @@ describe('OpenaiService requests', () => {
     });
   });
 
+  it('tells the list author what blocked the plan instead of a generic reply', async () => {
+    const { service, respond } = makeService();
+    const plan = response(
+      JSON.stringify({
+        action: 'dictionary_actions',
+        operations: [
+          { type: 'keep_word', word: 'âрдâ', reason: null, sourceItem: 1 },
+        ],
+      }),
+    );
+    respond.mockResolvedValue(plan);
+    const result = await service.processBotMention(
+      'Баласи, исправь:\n1. âрдâ — замужем',
+      [],
+      [],
+      [],
+      { requestItems: [1], savePlan: jest.fn() },
+    );
+    expect(result).toEqual({
+      action: 'reply',
+      message:
+        'Список не применён: не успел собрать проверенный план (не проверены записи «âрдâ»). Словарь не изменён. Ответь на это сообщение, и я проверю список заново.',
+    });
+  });
+
+  it('lets a rename fix a Latin letter after the lookup found the record', async () => {
+    const { service, respond, dictionaryService } = makeService();
+    (dictionaryService.inspectRecords as jest.Mock).mockResolvedValueOnce([
+      {
+        word: 'чâcмах',
+        requested: 'чâсмах',
+        version: 'latin-c',
+        record: { word: 'чâcмах', translation: 'резать' },
+      },
+    ]);
+    const operations = [
+      { type: 'update_word', word: 'чâcмах', newWord: 'чâсмах' },
+    ];
+    respond
+      .mockResolvedValueOnce({
+        ...response(''),
+        output: [
+          {
+            type: 'function_call',
+            name: 'inspect_dictionary_records',
+            call_id: 'inspect',
+            arguments: JSON.stringify({ words: ['чâсмах'] }),
+          },
+        ],
+      })
+      .mockResolvedValueOnce(
+        response(JSON.stringify({ action: 'dictionary_actions', operations })),
+      );
+    const result = await service.processBotMention(
+      'Баласи, замени латинскую c в «чâcмах» на русскую',
+    );
+    const toolOutput = JSON.parse(
+      (respond.mock.calls[1][0] as any).input.at(-1).output,
+    );
+    expect(toolOutput.records[0].note).toContain('В операциях пиши «чâcмах»');
+    expect(result).toMatchObject({
+      action: 'dictionary_actions',
+      snapshots: [{ word: 'чâcмах', version: 'latin-c' }, { word: 'чâсмах' }],
+    });
+    expect(respond).toHaveBeenCalledTimes(2);
+  });
+
   it('reads every source and target before returning a mixed dictionary plan', async () => {
     const { service, respond, dictionaryService } = makeService();
     const operations = [
@@ -554,7 +621,7 @@ describe('OpenaiService requests', () => {
     });
     expect(respond).toHaveBeenCalledTimes(3);
     expect((respond.mock.calls[1][0] as any).input.at(-1).content).toContain(
-      'не проверены все записи',
+      'не проверены записи: «аваралых этмах», «аваралых», «авара дурмах», «авара»',
     );
   });
 
@@ -1205,5 +1272,38 @@ describe('OpenaiService requests', () => {
     expect(create).not.toHaveBeenCalled();
     expect(respond).toHaveBeenCalledTimes(3);
     expect((respond.mock.calls[1][0] as any).max_output_tokens).toBe(16000);
+  });
+});
+
+describe('record spellings with Latin letters', () => {
+  const lookalikes = new Map([
+    ['âрдâ', 'âpдâ'],
+    ['чâсмах', 'чâcмах'],
+  ]);
+
+  it('points Cyrillic names at the saved record', () => {
+    const operations: any[] = [
+      { type: 'set_sense', word: 'âрдâ', sense: 1, translation: 'замужем' },
+      { type: 'move_example', word: 'âрдâ олмах', target: 'âрдâ', sense: 1 },
+      { type: 'add_word', word: 'чâсмах', translation: 'резать' },
+    ];
+    useRecordSpellings(operations, lookalikes);
+    expect(operations.map((op) => [op.word, op.target])).toEqual([
+      ['âpдâ', undefined],
+      ['âрдâ олмах', 'âpдâ'],
+      ['чâсмах', undefined],
+    ]);
+  });
+
+  it('keeps the new spelling once the plan renames the record to it', () => {
+    const operations: any[] = [
+      { type: 'update_word', word: 'чâсмах', newWord: 'чâсмах' },
+      { type: 'move_example', word: 'âт чâсмах', target: 'чâсмах', sense: 1 },
+    ];
+    useRecordSpellings(operations, lookalikes);
+    expect(operations.map((op) => [op.word, op.target])).toEqual([
+      ['чâcмах', undefined],
+      ['âт чâсмах', 'чâсмах'],
+    ]);
   });
 });

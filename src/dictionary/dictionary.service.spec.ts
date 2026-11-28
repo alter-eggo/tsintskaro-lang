@@ -637,3 +637,112 @@ describe('DictionaryService record inspection', () => {
     );
   });
 });
+
+describe('DictionaryService respelling a moved expression', () => {
+  it('corrects the example in the main record instead of refusing', async () => {
+    // Edik's item 65: «аваралых этмах» already lives as an example of «аваралых».
+    const rows: any[] = [
+      {
+        id: 4911,
+        word: 'аваралых',
+        status: 'active',
+        translation: 'безделье; аваралых этмах — бездельничать',
+        senses: [
+          {
+            translation: 'безделье',
+            examples: [
+              {
+                phrase: 'аваралых этмах',
+                translation: 'бездельничать',
+                sourceWordId: 4910,
+                aliases: [],
+              },
+            ],
+          },
+        ],
+        relatedWordId: null,
+      },
+      {
+        id: 4910,
+        word: 'аваралых этмах',
+        status: 'embedded',
+        translation: 'бездельничать',
+        senses: null,
+        relatedWordId: 4911,
+      },
+    ];
+    const pick = (where: any) =>
+      rows.find((row) =>
+        Object.entries(where).every(([key, value]: [string, any]) =>
+          value && typeof value === 'object' && 'value' in value
+            ? value.value.includes(row[key])
+            : row[key] === value,
+        ),
+      ) ?? null;
+    const words: any = {
+      // where: { word: In(...) } or a list of such clauses.
+      find: async ({ where }) =>
+        rows.filter((row) =>
+          [where]
+            .flat()
+            .some((clause) =>
+              Object.entries(clause).every(([key, value]: [string, any]) =>
+                value.value.includes(row[key]),
+              ),
+            ),
+        ),
+      findBy: async () => [],
+      createQueryBuilder: () => ({
+        where: () => ({ getMany: async () => [] }),
+      }),
+      findOneBy: async (where) => structuredClone(pick(where)),
+      findOne: async ({ where }) => structuredClone(pick(where)),
+      count: async () => 0,
+      save: async (value) => {
+        for (const row of [value].flat())
+          rows.splice(
+            rows.findIndex((old) => old.id === row.id),
+            1,
+            structuredClone(row),
+          );
+        return value;
+      },
+    };
+    const history = {
+      findOne: async () => null,
+      findOneBy: async () => null,
+      create: (value) => value,
+      save: async (value) => value,
+    };
+    const manager: any = {
+      query: async () => [],
+      getRepository: (entity) => (entity === Word ? words : history),
+    };
+    manager.transaction = async (work) => work(manager);
+    words.manager = manager;
+    const service = new DictionaryService(words);
+    const records = await service.inspectRecords([
+      'аваралых этмах',
+      'аваралых êтмах',
+    ]);
+
+    await service.applyActions(
+      [
+        {
+          type: 'update_word',
+          word: 'аваралых этмах',
+          newWord: 'аваралых êтмах',
+          sourceItem: 65,
+        },
+      ],
+      { userId: 42, username: 'Elvardi', canRemoveEntry: true },
+      records,
+    );
+
+    expect(rows[0].senses[0].examples[0]).toMatchObject({
+      phrase: 'аваралых êтмах',
+      translation: 'бездельничать',
+      aliases: ['аваралых этмах'],
+    });
+  });
+});

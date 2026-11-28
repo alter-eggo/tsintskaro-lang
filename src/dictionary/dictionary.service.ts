@@ -6,6 +6,8 @@ import { WordTranslationHistory } from './entities/word-translation-history.enti
 import {
   assertEditableWord,
   DictionaryContentError,
+  getSenses,
+  sameText,
   WordKind,
   WordSense,
 } from './dictionary-content';
@@ -301,6 +303,14 @@ export class DictionaryService {
     } else if (action.type === 'keep_word') {
       // A checked, explicitly unchanged item still participates in batch coverage.
       assertEditableWord(row);
+    } else if (
+      action.type === 'update_word' &&
+      row.status === 'embedded' &&
+      action.newWord &&
+      !action.translation &&
+      !action.partOfSpeech
+    ) {
+      await this.respellExample(repo, row, action.newWord, actor, index);
     } else if (action.type === 'update_word') {
       const updated = await service.updateWord({
         oldWord: action.word,
@@ -326,6 +336,51 @@ export class DictionaryService {
         operationIndex: index,
       });
     }
+  }
+
+  /**
+   * «исправь “аваралых этмах” на “аваралых êтмах”» about an expression that
+   * already lives as an example: the spelling is corrected in that example of
+   * the main record, the old spelling stays as its alias.
+   */
+  private async respellExample(
+    repo: Repository<Word>,
+    row: Word,
+    newWord: string,
+    actor: DictionaryActor,
+    index: number,
+  ) {
+    assertCanEditTranslations(actor.username);
+    const main = row.relatedWordId
+      ? await repo.findOneBy({ id: row.relatedWordId })
+      : null;
+    const places = main
+      ? getSenses(main).flatMap((sense, number) =>
+          sense.examples
+            .filter(
+              (example) =>
+                example.sourceWordId === row.id ||
+                sameText(example.phrase, row.word),
+            )
+            .map((example) => ({ sense: number + 1, example })),
+        )
+      : [];
+    if (!main || places.length !== 1)
+      throw new DictionaryContentError(
+        `«${row.word}» уже перенесена${main ? ` в «${main.word}»` : ''}, и пример там не найден однозначно. Исправь пример в основной записи (set_example).`,
+      );
+    const [{ sense, example }] = places;
+    await new DictionaryEditor(repo).apply(
+      {
+        type: 'set_example',
+        word: main.word,
+        sense,
+        phrase: example.phrase,
+        newPhrase: newWord,
+        translation: example.translation,
+      },
+      { ...actor, operationIndex: index },
+    );
   }
 
   invalidateCache() {
