@@ -126,6 +126,9 @@ export function requestContent(request: DictionaryRequest) {
   return {
     text: rendered.join('\n'),
     items: [...selected.keys()].sort((a, b) => a - b),
+    entries: [...selected.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([number, item]) => ({ number, text: item.text })),
     conflicts: [...conflicts].sort((a, b) => a - b),
     partCount: rendered.length,
   };

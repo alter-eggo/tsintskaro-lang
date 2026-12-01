@@ -66,6 +66,8 @@ export class DictionaryRequestService {
     addressed: boolean;
     replyToMessageId?: number;
     replyToBot?: boolean;
+    /** A reply to the bot's question about this list: always a clarification. */
+    answersQuestion?: boolean;
   }): Promise<RequestReceipt> {
     const { clean, finish, cancel } = listCommand(input.text);
     const start =
@@ -98,6 +100,21 @@ export class DictionaryRequestService {
         where: { scope: input.scope },
         order: { id: 'DESC' },
       });
+      let closed = '';
+      // A new list ends the questions left from the previous one.
+      if (
+        request?.status === 'ready' &&
+        request.parts.some((part) => part.carried) &&
+        start &&
+        !input.answersQuestion &&
+        !finish &&
+        !cancel
+      ) {
+        request.status = 'cancelled';
+        request.revision++;
+        await repo.save(request);
+        closed = `Вопросы по пунктам ${requestContent(request).items.join(', ')} прошлого списка закрыты без изменений. `;
+      }
       if (
         !input.addressed &&
         input.replyToMessageId != null &&
@@ -195,9 +212,10 @@ export class DictionaryRequestService {
               missing.push(n);
           }
         const expected = finish[1];
+        // Editors send only the items that need a change, so gaps are normal;
+        // the start notice names the range instead of asking.
         if (
           items.some((item) => !Number.isSafeInteger(item) || item < 1) ||
-          (hasGap && !/только перечисленные/i.test(clean)) ||
           (expected && Number(expected) !== items.length)
         ) {
           return {
@@ -210,7 +228,9 @@ export class DictionaryRequestService {
         return { type: 'process', request };
       }
       const clarification =
-        request.status === 'ready' && input.addressed && !hasItems;
+        request.status === 'ready' &&
+        input.addressed &&
+        (!hasItems || Boolean(input.answersQuestion));
       if (!hasItems && !clarification)
         return ignored('в сообщении нет нумерованных пунктов для списка');
       request.parts.push({
@@ -234,7 +254,7 @@ export class DictionaryRequestService {
       const content = requestContent(request);
       return {
         type: 'notice',
-        text: `Получено частей: ${content.partCount}, пунктов: ${content.items.length}. Словарь пока не изменён. Пришли продолжение, затем «Готово» (можно «Готово 100» для проверки количества).`,
+        text: `${closed}Получено частей: ${content.partCount}, пунктов: ${content.items.length}. Словарь пока не изменён. Пришли продолжение, затем «Готово» (можно «Готово 100» для проверки количества).`,
       };
     });
   }
@@ -261,6 +281,48 @@ export class DictionaryRequestService {
         (row) => row.status === 'ready' && row.question?.includes(quoted),
       ) ?? null
     );
+  }
+
+  /**
+   * Items the bot could not do wait in a new small list. A reply to the bot's
+   * message with their questions continues only these items.
+   */
+  async carryOver(
+    request: DictionaryRequest,
+    items: number[],
+    question: string,
+    messageId: number,
+  ): Promise<DictionaryRequest | null> {
+    const entries = requestContent(request).entries.filter((entry) =>
+      items.includes(entry.number),
+    );
+    if (!entries.length) return null;
+    return this.locked(request.scope, async (manager) => {
+      const repo = manager.getRepository(DictionaryRequest);
+      const latest = await repo.findOne({
+        where: { scope: request.scope },
+        order: { id: 'DESC' },
+      });
+      // The editor already started something new: do not reopen old items.
+      if (latest && latest.id !== request.id) return null;
+      return repo.save(
+        repo.create({
+          scope: request.scope,
+          firstMessageId: messageId,
+          parts: [
+            {
+              messageId,
+              text: `Баласи, исправь:\n${entries.map((entry) => entry.text).join('\n')}`,
+              addressed: true,
+              carried: true,
+            },
+          ],
+          revision: 1,
+          status: 'ready',
+          question,
+        }),
+      );
+    });
   }
 
   async rememberQuestion(

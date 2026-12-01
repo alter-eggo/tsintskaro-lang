@@ -17,6 +17,7 @@ import { WordEditHistory } from './entities/word-edit-history.entity';
 import { WORD_DELETION_DENIED } from './deletion-permissions';
 import {
   actionWords,
+  isPostponed,
   DictionaryAction,
   DictionaryPlanError,
   DictionarySnapshot,
@@ -235,6 +236,7 @@ export class DictionaryService {
           throw new DictionaryPlanError(
             `Запись «${word}» не проверена или изменилась после чтения. Ничего не изменено; повтори просьбу, чтобы я перечитал словарь.`,
             `Запись «${word}» не прочитана через inspect_dictionary_records или изменилась после чтения.`,
+            { word, reason: `запись «${word}» изменилась во время проверки` },
           );
       }
       const service = new DictionaryService(repo);
@@ -252,6 +254,7 @@ export class DictionaryService {
           throw new DictionaryPlanError(
             `${action.sourceItem ? `Пункт ${action.sourceItem} («${action.word}»)` : `«${action.word}»`}: ${reason}`,
             `Операция №${index + 1} ${JSON.stringify(action)} не выполнена: ${error.message}`,
+            { operation: index, reason },
           );
         }
       }
@@ -285,7 +288,7 @@ export class DictionaryService {
     index: number,
   ) {
     // An item skipped as doubtful changes nothing; the reply lists it.
-    if (action.type === 'keep_word' && action.reason) return;
+    if (isPostponed(action)) return;
     const row = await repo.findOneBy({ word: action.word });
     if (action.type !== 'add_word' && !row)
       throw new DictionaryContentError(

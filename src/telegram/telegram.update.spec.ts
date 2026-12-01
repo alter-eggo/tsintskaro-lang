@@ -988,57 +988,112 @@ describe('TelegramUpdate bot mentions', () => {
       expect(calls[2][4].clarificationQuestion).toContain(notice);
     });
 
-    it('lets the editor skip doubtful items and lists them in the result', async () => {
-      const { update, ctx, openaiService, requests } = makeUpdate('AAlxnv');
-      (ctx as any).openaiService = openaiService;
-      (ctx.telegram as any).getChatMember = jest.fn(async () => ({
-        user: edik,
+    const runList = async (
+      update: TelegramUpdate,
+      ctx: any,
+      requests: any[],
+    ) => {
+      let sentId = 600;
+      (ctx.reply as jest.Mock).mockImplementation(async (text: string) => ({
+        message_id: ++sentId,
+        text,
+        date: 0,
+        from: botInfo,
       }));
-      await askQuestion(update, ctx);
       jest
         .spyOn((update as any).dictionaryRequests, 'commit')
-        .mockResolvedValue({ unchanged: false, words: [] });
-      (openaiService.processBotMention as jest.Mock).mockResolvedValueOnce({
+        .mockImplementation(async (request: any) => {
+          requests[request.id - 1].status = 'applied';
+          return { unchanged: false, words: [] };
+        });
+      const plan = {
         action: 'dictionary_actions',
         operations: [
-          { type: 'keep_word', word: 'а', sourceItem: 1 },
+          { type: 'delete_word', word: 'а', sourceItem: 1 },
           {
             type: 'keep_word',
             word: 'б',
-            reason: 'неясно, удалить или оставить',
+            reason: 'Удалить «б» или оставить?',
             sourceItem: 2,
           },
         ],
         snapshots: [],
-      });
+      };
+      (ctx.openaiService.processBotMention as jest.Mock).mockImplementationOnce(
+        async (...args: any[]) => {
+          await args[4].savePlan(plan);
+          return plan;
+        },
+      );
       await send(
         update,
         ctx,
-        ctx.from,
-        102,
-        'делай что можешь, в чем сомневаешься пропусти',
-        toQuestion,
+        edik,
+        100,
+        'Баласи, исправь:\n1. А — а\n2. Б — б',
       );
-      const calls = (openaiService.processBotMention as jest.Mock).mock.calls;
-      expect(calls[1][4].skipDoubtful).toBe(true);
-      expect(calls[0][4].skipDoubtful).toBe(false);
-      expect(ctx.reply).toHaveBeenLastCalledWith(
-        '✅ Изменения сохранены.\n\nПропущено, без изменений:\n• пункт 2, «б»: неясно, удалить или оставить',
-        expect.anything(),
-      );
-      expect(requests[0].question).toBe(question);
+      await send(update, ctx, edik, 101, 'Готово');
+    };
+    const openQuestions =
+      'Остальное сохранено. Не сделаны пункты: 2.\n• пункт 2, «б»: Удалить «б» или оставить?\n\nОтветь на это сообщение одним ответом сразу по всем пунктам, и я доделаю только их. Если пункт не нужен, напиши «пропусти».';
+
+    it('saves clear items and asks about the rest in one message', async () => {
+      const { update, ctx, openaiService, requests } = makeUpdate('Elvardi');
+      (ctx as any).openaiService = openaiService;
+      await runList(update, ctx, requests);
+
+      const texts = (ctx.reply as jest.Mock).mock.calls.map(([text]) => text);
+      expect(texts.slice(-2)).toEqual([
+        '✅ Изменения сохранены.',
+        openQuestions,
+      ]);
+      expect(requests[0].status).toBe('applied');
+      expect(requests[1]).toMatchObject({
+        status: 'ready',
+        scope: requests[0].scope,
+        question: openQuestions,
+        parts: [
+          {
+            text: 'Баласи, исправь:\n2. Б — б',
+            addressed: true,
+            carried: true,
+          },
+        ],
+      });
+      expect(requests[1].firstMessageId).toBe(requests[1].parts[0].messageId);
     });
 
-    it('does not treat «не пропускай» as permission to skip', async () => {
-      const { update, ctx, openaiService } = makeUpdate('AAlxnv');
+    it('continues only the open items when the editor answers their message', async () => {
+      const { update, ctx, openaiService, requests } = makeUpdate('Elvardi');
       (ctx as any).openaiService = openaiService;
-      (ctx.telegram as any).getChatMember = jest.fn(async () => ({
-        user: edik,
-      }));
-      await askQuestion(update, ctx);
-      await send(update, ctx, edik, 102, 'не пропускай ничего', toQuestion);
+      await runList(update, ctx, requests);
+      const asked = requests[1].parts[0].messageId;
+      // A numbered answer is still an answer, not a new list.
+      // Telegram numbers messages in order: the answer comes after the question.
+      await send(update, ctx, edik, 700, '2. Б — удали', {
+        message_id: asked,
+        from: botInfo,
+        text: openQuestions,
+      });
       const calls = (openaiService.processBotMention as jest.Mock).mock.calls;
-      expect(calls[1][4].skipDoubtful).toBe(false);
+      expect(calls).toHaveLength(2);
+      expect(calls[1][4].requestItems).toEqual([2]);
+      expect(calls[1][0]).toContain('2. Б — б');
+      expect(calls[1][0]).not.toContain('1. А — а');
+      expect(calls[1][0]).toContain('Уточнение редактора:\n2. Б — удали');
+      expect(calls[1][4].clarificationQuestion).toBe(openQuestions);
+    });
+
+    it('closes the open items when the editor starts a new list', async () => {
+      const { update, ctx, openaiService, requests } = makeUpdate('Elvardi');
+      (ctx as any).openaiService = openaiService;
+      await runList(update, ctx, requests);
+      await send(update, ctx, edik, 102, 'Баласи, исправь:\n1. В — в');
+      expect(requests[1].status).toBe('cancelled');
+      expect(requests[2]).toMatchObject({ status: 'collecting' });
+      expect((ctx.reply as jest.Mock).mock.calls.at(-1)[0]).toBe(
+        'Вопросы по пунктам 2 прошлого списка закрыты без изменений. Получено частей: 1, пунктов: 1. Словарь пока не изменён. Пришли продолжение, затем «Готово» (можно «Готово 100» для проверки количества).',
+      );
     });
 
     it('ignores a reply to the list question from another participant', async () => {
@@ -1386,14 +1441,14 @@ describe('TelegramUpdate bot mentions', () => {
     );
   });
 
-  it('keeps split requests separate by sender and topic, and rejects incomplete numbering', async () => {
+  it('keeps split requests separate by sender and topic, and checks the count when given', async () => {
     const { update, ctx, openaiService, requests } = makeUpdate('Elvardi');
     for (const [id, text, sender, thread] of [
       [100, 'Баласи, исправь:\n1. первый — А', 42, 44],
       [101, 'Баласи, исправь:\n1. другой — Б', 43, 44],
       [102, 'Баласи, исправь:\n1. третья тема — В', 42, 45],
       [103, '3. третий — Г', 42, 44],
-      [104, 'Готово', 42, 44],
+      [104, 'Готово 3', 42, 44],
     ] as const) {
       const from = { ...ctx.from, id: sender };
       await update.onText({
@@ -1431,23 +1486,26 @@ describe('TelegramUpdate bot mentions', () => {
     expect(call[4].requestItems).toEqual([1, 2]);
   });
 
-  it('allows explicitly intentional gaps without losing their original item numbers', async () => {
-    const { update, ctx, openaiService } = makeUpdate('Elvardi');
-    for (const [index, text] of [
-      'Баласи, исправь:\n27. первый — А\n51. второй — Б',
-      'Готово, только перечисленные пункты',
-    ].entries()) {
-      await update.onText({
-        ...ctx,
-        message: { message_id: 100 + index, text, from: ctx.from },
-      } as any);
-    }
-    expect(openaiService.processBotMention).toHaveBeenCalledTimes(1);
-    expect(
-      (openaiService.processBotMention as jest.Mock).mock.calls[0][4]
-        .requestItems,
-    ).toEqual([27, 51]);
-  });
+  it.each(['Готово', 'Готово, только перечисленные пункты'])(
+    'accepts gaps in numbering with «%s», keeping original item numbers',
+    async (finish) => {
+      const { update, ctx, openaiService } = makeUpdate('Elvardi');
+      for (const [index, text] of [
+        'Баласи, исправь:\n27. первый — А\n51. второй — Б',
+        finish,
+      ].entries()) {
+        await update.onText({
+          ...ctx,
+          message: { message_id: 100 + index, text, from: ctx.from },
+        } as any);
+      }
+      expect(openaiService.processBotMention).toHaveBeenCalledTimes(1);
+      expect(
+        (openaiService.processBotMention as jest.Mock).mock.calls[0][4]
+          .requestItems,
+      ).toEqual([27, 51]);
+    },
+  );
 
   it('retains a full request through clarification and does not apply an incomplete model plan', async () => {
     const { update, ctx, openaiService, dictionaryService, requests } =
@@ -1725,7 +1783,11 @@ describe('TelegramUpdate bot mentions', () => {
         const { savePlan } = args[4];
         await expect(
           savePlan({ operations: wrong, snapshots: [] }),
-        ).resolves.toContain('Операция №1 не выполнена');
+        ).resolves.toEqual(
+          expect.objectContaining({
+            detail: expect.stringContaining('Операция №1 не выполнена'),
+          }),
+        );
         await expect(
           savePlan({ operations: fixed, snapshots: [] }),
         ).resolves.toBeNull();

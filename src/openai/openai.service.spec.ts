@@ -511,7 +511,7 @@ describe('OpenaiService requests', () => {
     });
   });
 
-  it('tells the list author what blocked the plan instead of a generic reply', async () => {
+  it('sets an item aside when the model twice leaves its record unread', async () => {
     const { service, respond } = makeService();
     const plan = response(
       JSON.stringify({
@@ -522,18 +522,95 @@ describe('OpenaiService requests', () => {
       }),
     );
     respond.mockResolvedValue(plan);
+    const savePlan = jest.fn(async () => null);
     const result = await service.processBotMention(
       'Баласи, исправь:\n1. âрдâ — замужем',
       [],
       [],
       [],
-      { requestItems: [1], savePlan: jest.fn() },
+      { requestItems: [1], savePlan },
     );
+    expect(respond).toHaveBeenCalledTimes(2);
     expect(result).toEqual({
-      action: 'reply',
-      message:
-        'Список не применён: не успел собрать проверенный план (не проверены записи «âрдâ»). Словарь не изменён. Ответь на это сообщение, и я проверю список заново.',
+      action: 'dictionary_actions',
+      operations: [
+        {
+          type: 'keep_word',
+          word: 'âрдâ',
+          reason: 'не успел проверить запись «âрдâ»',
+          sourceItem: 1,
+        },
+      ],
+      snapshots: [],
     });
+    expect(savePlan).toHaveBeenCalledTimes(1);
+  });
+
+  it('sets aside an item the model could not fix and saves the rest of the list', async () => {
+    const { service, respond } = makeService();
+    const plan = [
+      { type: 'delete_word', word: 'а', sourceItem: 1 },
+      {
+        type: 'set_example',
+        word: 'б',
+        sense: 1,
+        phrase: 'б в',
+        translation: 'x',
+        sourceItem: 2,
+      },
+    ];
+    respond
+      .mockResolvedValueOnce({
+        ...response(''),
+        output: [
+          {
+            type: 'function_call',
+            name: 'inspect_dictionary_records',
+            call_id: 'inspect',
+            arguments: JSON.stringify({ words: ['а', 'б'] }),
+          },
+        ],
+      })
+      .mockResolvedValue(
+        response(
+          JSON.stringify({ action: 'dictionary_actions', operations: plan }),
+        ),
+      );
+    const problem = {
+      detail: 'Операция №2 не выполнена: Пример не найден.',
+      operation: 1,
+      reason: 'Пример не найден.',
+    };
+    const savePlan = jest
+      .fn()
+      .mockResolvedValueOnce(problem)
+      .mockResolvedValueOnce(problem)
+      .mockResolvedValueOnce(null);
+
+    const result = await service.processBotMention(
+      '1. а — удалить\n2. б — пример',
+      [],
+      [],
+      [],
+      { requestItems: [1, 2], savePlan },
+    );
+
+    // One repair by the model, then the item waits for the editor.
+    expect(respond).toHaveBeenCalledTimes(3);
+    expect(savePlan).toHaveBeenCalledTimes(3);
+    expect(savePlan.mock.calls[2][0].operations).toEqual([
+      { type: 'delete_word', word: 'а', sourceItem: 1 },
+      {
+        type: 'keep_word',
+        word: 'б',
+        reason: 'не получилось: Пример не найден.',
+        sourceItem: 2,
+      },
+    ]);
+    expect(savePlan.mock.calls[2][0].snapshots.map((s: any) => s.word)).toEqual(
+      ['а'],
+    );
+    expect(result.action).toBe('dictionary_actions');
   });
 
   it('lets a rename fix a Latin letter after the lookup found the record', async () => {
@@ -701,7 +778,7 @@ describe('OpenaiService requests', () => {
     );
   });
 
-  it('does not stop a list with a question once the editor allowed skipping doubtful items', async () => {
+  it('never stops a list with a question: doubtful items wait as keep_word with a question', async () => {
     const { service, respond } = makeService();
     const plan = [
       { type: 'keep_word', word: 'а', reason: null, sourceItem: 1 },
@@ -739,23 +816,23 @@ describe('OpenaiService requests', () => {
       );
 
     const result = await service.processBotMention(
-      '1. а — а\n2. алтын — серебро\n\nУточнение редактора:\nв чем сомневаешься пропусти',
+      '1. а — а\n2. алтын — серебро',
       [],
       [],
       [],
-      { requestItems: [1, 2], skipDoubtful: true },
+      { requestItems: [1, 2] },
     );
 
     expect(result.action).toBe('dictionary_actions');
     const request = respond.mock.calls[0][0] as any;
     expect(request.input[0].content).toContain(
-      'Редактор разрешил пропустить сомнительные пункты',
+      'Список не останавливай из-за отдельных пунктов',
     );
     expect(request.input[0].content).not.toContain(
       'Если хотя бы один пункт неясен, верни вопрос',
     );
     expect((respond.mock.calls[2][0] as any).input.at(-1).content).toContain(
-      'вопрос не нужен',
+      'Список не останавливают вопросом',
     );
   });
 
@@ -816,7 +893,7 @@ describe('OpenaiService requests', () => {
     expect(dictionaryService.inspectRecords).not.toHaveBeenCalled();
   });
 
-  it('asks for clarification instead of returning a partial numbered plan', async () => {
+  it('asks for left-out items, then turns a question into a postponed item', async () => {
     const { service, respond } = makeService();
     respond
       .mockResolvedValueOnce(
@@ -836,21 +913,84 @@ describe('OpenaiService requests', () => {
             message: 'Какое точное слово указано во втором пункте?',
           }),
         ),
+      )
+      .mockResolvedValueOnce(
+        response(
+          JSON.stringify({
+            action: 'dictionary_actions',
+            operations: [
+              {
+                type: 'keep_word',
+                word: 'авария',
+                reason: 'Удалить запись целиком?',
+                sourceItem: 1,
+              },
+              {
+                type: 'keep_word',
+                word: 'неизвестное',
+                reason: 'Какое точное слово указано во втором пункте?',
+                sourceItem: 2,
+              },
+            ],
+          }),
+        ),
       );
-    await expect(
-      service.processBotMention(
-        '1. авария — удалить\n2. неизвестное — исправить',
-        [],
-        [],
-        [],
-        { requestItems: [1, 2] },
-      ),
-    ).resolves.toEqual({
-      action: 'reply',
-      message: 'Какое точное слово указано во втором пункте?',
-    });
+    const result = await service.processBotMention(
+      '1. авария — удалить\n2. неизвестное — исправить',
+      [],
+      [],
+      [],
+      { requestItems: [1, 2] },
+    );
+    expect(result.action).toBe('dictionary_actions');
     expect((respond.mock.calls[1][0] as any).input.at(-1).content).toContain(
       'не разобраны пункты 2',
+    );
+    expect((respond.mock.calls[2][0] as any).input.at(-1).content).toContain(
+      'Список не останавливают вопросом',
+    );
+  });
+
+  it('sets aside items the plan keeps leaving out', async () => {
+    const { service, respond } = makeService();
+    respond.mockResolvedValue(
+      response(
+        JSON.stringify({
+          action: 'dictionary_actions',
+          operations: [
+            {
+              type: 'keep_word',
+              word: 'а',
+              reason: 'Что сделать?',
+              sourceItem: 1,
+            },
+            { type: 'keep_word', word: 'х', reason: 'Лишнее?', sourceItem: 7 },
+          ],
+        }),
+      ),
+    );
+    const result = await service.processBotMention(
+      '1. а — а\n2. б — б',
+      [],
+      [],
+      [],
+      {
+        requestItems: [1, 2],
+        listRecords: [{ item: 2, word: 'б', version: 'v', record: {} }],
+        savePlan: jest.fn(async () => null),
+      },
+    );
+    expect(respond).toHaveBeenCalledTimes(2);
+    expect(result.action === 'dictionary_actions' && result.operations).toEqual(
+      [
+        { type: 'keep_word', word: 'а', reason: 'Что сделать?', sourceItem: 1 },
+        {
+          type: 'keep_word',
+          word: 'б',
+          reason: 'не успел разобрать этот пункт',
+          sourceItem: 2,
+        },
+      ],
     );
   });
 

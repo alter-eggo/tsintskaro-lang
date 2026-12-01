@@ -83,9 +83,25 @@ export class DictionaryPlanError extends DictionaryContentError {
   constructor(
     message: string,
     readonly detail: string,
+    /** Where the plan broke: the operation's index or the record's name. */
+    readonly at: { operation?: number; word?: string; reason?: string } = {},
   ) {
     super(message);
   }
+}
+
+/** Why a plan was not saved: `detail` for the model, the rest to set an item aside. */
+export interface PlanProblem {
+  detail: string;
+  operation?: number;
+  word?: string;
+  /** The editor-facing reason, without the item prefix. */
+  reason?: string;
+}
+
+/** A doubtful item waits for the editor's answer; it names no record to change. */
+export function isPostponed(action: DictionaryAction): boolean {
+  return action.type === 'keep_word' && Boolean(action.reason);
 }
 
 /** Never apply just the model's understood subset of a numbered request. */
@@ -190,6 +206,7 @@ export function actionWords(actions: DictionaryAction[]): string[] {
   return [
     ...new Set(
       actions
+        .filter((action) => !isPostponed(action))
         .flatMap((action) => [
           action.word,
           ...('target' in action ? [action.target] : []),

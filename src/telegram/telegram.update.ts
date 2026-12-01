@@ -77,6 +77,7 @@ import {
   assertRequestCoverage,
   DictionaryAction,
   DictionaryPlanError,
+  isPostponed,
   DictionarySnapshot,
   dictionaryWord,
 } from '../dictionary/dictionary-actions';
@@ -439,6 +440,7 @@ export class TelegramUpdate implements OnModuleInit {
           text,
           // Answering the bot's question about a list counts as addressing it.
           addressed: addressed || Boolean(answer),
+          answersQuestion: Boolean(answer),
           // A reply that selected the list is not discussion.
           replyToMessageId: target ? undefined : reply?.message_id,
           replyToBot: !target && isReplyToBot,
@@ -1016,9 +1018,15 @@ export class TelegramUpdate implements OnModuleInit {
     );
     // A long list takes minutes; say so instead of looking silent.
     if (request && requestItems(request).length >= 10 && messageId != null) {
+      const items = requestItems(request);
+      const last = Math.max(...items);
+      const gaps =
+        last > items.length && !request.parts.some((part) => part.carried)
+          ? ` (номера 1–${last}, пропущенные не трогаю)`
+          : '';
       try {
         await ctx.reply(
-          `Проверяю список, пунктов: ${requestItems(request).length}. Это займёт несколько минут, результат пришлю сюда.`,
+          `Проверяю список, пунктов: ${items.length}${gaps}. Это займёт несколько минут, результат пришлю сюда.`,
           { reply_parameters: { message_id: messageId } },
         );
       } catch {
@@ -1069,7 +1077,7 @@ export class TelegramUpdate implements OnModuleInit {
           'model',
           `план не сохранён (${elapsed()}), модель исправляет: ${error.detail}`,
         );
-        return error.detail;
+        return { detail: error.detail, ...error.at };
       }
     };
     let result;
@@ -1087,10 +1095,6 @@ export class TelegramUpdate implements OnModuleInit {
                 requestItems: requestItems(request),
                 listRecords: await this.listItemRecords(text),
                 clarificationQuestion: request.question,
-                skipDoubtful: request.parts.some(
-                  (part) =>
-                    part.clarification && /(?<!не\s)пропус/i.test(part.text),
-                ),
               }
             : {}),
         },
@@ -1207,15 +1211,20 @@ export class TelegramUpdate implements OnModuleInit {
           });
         }
       }
+      const skipped = result.operations.filter(isPostponed);
+      const changed = result.operations.some(
+        (action) => action.type !== 'keep_word',
+      );
+      // A list's open items get their own message, which the editor answers.
+      const ask = Boolean(request) && skipped.length > 0 && !batch.unchanged;
       const lines = [
         batch.unchanged
           ? 'Эта команда уже выполнена.'
-          : '✅ Изменения сохранены.',
+          : changed
+            ? '✅ Изменения сохранены.'
+            : 'Словарь не изменён.',
       ];
-      const skipped = result.operations.filter(
-        (action) => action.type === 'keep_word' && action.reason,
-      );
-      if (skipped.length && !batch.unchanged)
+      if (skipped.length && !batch.unchanged && !ask)
         lines.push(
           '',
           'Пропущено, без изменений:',
@@ -1255,7 +1264,9 @@ export class TelegramUpdate implements OnModuleInit {
           ),
         ),
       ].sort((a, b) => b.length - a.length);
-      for (const chunk of this.chunkBotAnswer(lines.join('\n'))) {
+      const summary =
+        ask && !changed ? [] : this.chunkBotAnswer(lines.join('\n'));
+      for (const chunk of summary) {
         const entities: { type: 'bold'; offset: number; length: number }[] = [];
         for (const phrase of phrases) {
           for (
@@ -1294,6 +1305,14 @@ export class TelegramUpdate implements OnModuleInit {
             'не удалось показать список замен написания',
           );
         });
+      if (ask)
+        await this.askAboutPostponed(
+          ctx,
+          request!,
+          skipped,
+          changed,
+          messageId,
+        );
     } catch (error) {
       const message = saved
         ? 'Изменения сохранены, но не удалось отправить результат. Повтори команду: дубликат не появится.'
@@ -1325,6 +1344,51 @@ export class TelegramUpdate implements OnModuleInit {
       }
       await this.replyAndRemember(ctx, message);
     }
+  }
+
+  /**
+   * All open items of a list in one message. A reply to it continues only these
+   * items; everything else is already saved.
+   */
+  private async askAboutPostponed(
+    ctx: Context,
+    request: DictionaryRequest,
+    postponed: DictionaryAction[],
+    changed: boolean,
+    messageId: number | undefined,
+  ): Promise<void> {
+    const items = postponed.flatMap((action) =>
+      action.sourceItem == null ? [] : [action.sourceItem],
+    );
+    const text = [
+      `${changed ? 'Остальное сохранено. ' : ''}Не сделаны пункты: ${formatNumbers(items)}.`,
+      ...postponed.map(
+        (action) =>
+          `• пункт ${action.sourceItem}${action.word === `пункт ${action.sourceItem}` ? '' : `, «${action.word}»`}: ${'reason' in action ? action.reason : ''}`,
+      ),
+      '',
+      'Ответь на это сообщение одним ответом сразу по всем пунктам, и я доделаю только их. Если пункт не нужен, напиши «пропусти».',
+    ].join('\n');
+    let first: number | undefined;
+    for (const chunk of this.chunkBotAnswer(text)) {
+      const sent = await this.replyAndRemember(ctx, chunk, {
+        ...(messageId == null
+          ? {}
+          : { reply_parameters: { message_id: messageId } }),
+      });
+      first ??= sent?.message_id;
+    }
+    const carried =
+      first == null
+        ? null
+        : await this.dictionaryRequests.carryOver(request, items, text, first);
+    this.trace(
+      ctx,
+      'draft',
+      carried
+        ? `ждут ответа пункты ${formatNumbers(items)} (список #${carried.id})`
+        : `не сделаны пункты ${formatNumbers(items)}; новый список не открыт`,
+    );
   }
 
   private async handleReviewDecision(

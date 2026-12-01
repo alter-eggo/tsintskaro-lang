@@ -13,6 +13,8 @@ export interface DictionaryRequestPart {
   clarification?: boolean;
   /** Explicit reply target; forum topic roots are excluded by the handler. */
   replyToMessageId?: number;
+  /** Items of an earlier list that still wait for the editor's answer. */
+  carried?: boolean;
 }
 
 /** Retain the original input even after cancellation or successful application. */
