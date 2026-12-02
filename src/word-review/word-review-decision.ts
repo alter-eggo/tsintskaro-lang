@@ -1,3 +1,6 @@
+/** Words in one review batch; decisions address them by position. */
+export const MAX_WORD_REVIEW_LIMIT = 150;
+
 export type ReviewWordReference = { position: number } | { word: string };
 
 export interface ReviewDecisionRequest {
@@ -31,7 +34,11 @@ function references(text: string): ReviewWordReference[] | null {
     const number = /^(?:№\s*)?(\d+)$/.exec(value);
     if (number) {
       const position = Number(number[1]);
-      if (!Number.isSafeInteger(position) || position < 1 || position > 100)
+      if (
+        !Number.isSafeInteger(position) ||
+        position < 1 ||
+        position > MAX_WORD_REVIEW_LIMIT
+      )
         return null;
       words.push({ position });
     } else {
@@ -39,7 +46,7 @@ function references(text: string): ReviewWordReference[] | null {
       words.push({ word: normalizeReviewWord(value) });
     }
   }
-  return words.length && words.length <= 100 ? words : null;
+  return words.length && words.length <= MAX_WORD_REVIEW_LIMIT ? words : null;
 }
 
 /** Only complete, explicit statements can change review status. No AI inference. */

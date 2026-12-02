@@ -2029,7 +2029,7 @@ describe('TelegramUpdate bot mentions', () => {
     '/reviewsize 0',
     '/reviewsize -1',
     '/reviewsize 1.5',
-    '/reviewsize 101',
+    '/reviewsize 151',
     '/reviewsize 10 extra',
   ])('rejects malformed size command %s', async (text) => {
     const { update, ctx, wordReviewService } = makeUpdate();
@@ -2037,7 +2037,7 @@ describe('TelegramUpdate bot mentions', () => {
     await update.onReviewSize(ctx as any);
     expect(wordReviewService.setBatchSize).not.toHaveBeenCalled();
     expect(ctx.reply).toHaveBeenCalledWith(
-      expect.stringContaining('от 1 до 100'),
+      expect.stringContaining('от 1 до 150'),
     );
   });
 

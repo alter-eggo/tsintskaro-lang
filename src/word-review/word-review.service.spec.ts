@@ -280,7 +280,7 @@ describe('WordReviewService discussion batches', () => {
       expect(f.bot.telegram.sendMessage).not.toHaveBeenCalled();
     });
 
-    it.each([0, -1, 101, 2.5, NaN, Infinity])(
+    it.each([0, -1, 151, 2.5, NaN, Infinity])(
       'rejects invalid size %s',
       async (size) => {
         const f = makeDelivery();

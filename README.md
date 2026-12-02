@@ -16,7 +16,7 @@ This tool helps collect, analyze, and translate the Tsintskaro dialect—a uniqu
 - **Community Reporting**: Every 100 messages (or on demand) the bot generates one report: agreed and disputed dialect words plus a detailed description of the discussion. All in Russian.
 - **Historical Quizzes**: Sends regular Tsintskaro history quizzes at 07:00, 09:00, 17:00, 19:00, and 21:00 Moscow time to the thread where `/startfactday` was called. It can be paused with `/stopfactday`.
 - **Dictionary Leaderboard**: `/leaderboard` shows who added the most words through the chat.
-- **Dictionary Review**: `/startreview` starts a dictionary pass in the current topic with 10 words by default. The first delivery is immediate; subsequent deliveries follow a three-day cycle at 08:00 Moscow time. `/stopreview` pauses delivery without deleting progress, `/reviewsize 1..100` changes future batch sizes, and `/reviewstatus` shows progress and the next scheduled time. Batches are plain numbered lists for open discussion; `/reviewnow` sends an extra batch without waiting for earlier discussions.
+- **Dictionary Review**: `/startreview` starts a dictionary pass in the current topic with 10 words by default. The first delivery is immediate; subsequent deliveries follow a three-day cycle at 08:00 Moscow time. `/stopreview` pauses delivery without deleting progress, `/reviewsize 1..150` changes future batch sizes, and `/reviewstatus` shows progress and the next scheduled time. Batches are plain numbered lists for open discussion; `/reviewnow` sends an extra batch without waiting for earlier discussions.
 - **Moscow Time**: Bot timestamps, deadlines, schedules and AI replies use `Europe/Moscow` and the label `МСК`. Existing delivery instants and the review cycle's Tbilisi calendar anchor are preserved. Token reports cover Moscow calendar days and are delivered daily at 08:00 Moscow time.
 - **Conversation Context**: Replies use the latest 50 messages from the same topic (up to approximately 40,000 characters), saved instructions, and the message being replied to. Bot exchanges are retained for follow-ups but excluded from dictionary extraction reports. Questions and corrections require an explicit address («Баласи, …», «Бот, …» or the bot's exact @username), including in reply chains. Replying to the bot alone does not trigger an answer.
 - **Bot Memory**: Admins can manage stored bot instructions from Telegram with `/memory`, `/memoryadd`, `/memoryedit`, and `/memorydel`.
@@ -77,7 +77,7 @@ The configured database must contain the website’s `word` table. Dictionary im
 
 Run these commands as an administrator in **Язык (профессионалы)**:
 
-- `/reviewsize 10` — save the number of words for future batches (1–100). This can be configured before starting.
+- `/reviewsize 10` — save the number of words for future batches (1–150). This can be configured before starting.
 - `/startreview` — start or resume delivery in this topic. On first start, send the first batch immediately and anchor the schedule to today's Tbilisi date. Starting on September 13 by that calendar schedules September 16, 19, 22, etc. at 08:00 Moscow time.
 - `/stopreview` — pause new deliveries, retaining the target, batch size, schedule and review history. Participants can continue discussing already published lists.
 - `/reviewstatus` — show delivery status, batch size, next due date, reviewed/disputed/open word counts and the number of fully reviewed batches.

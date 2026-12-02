@@ -73,7 +73,7 @@ describe('explicit review decisions', () => {
     'Баласи, партия №5 разобрана, кроме слов',
     'Баласи, партия №5 разобрана. Не закрывай слово 3',
     'Баласи, партия №0 разобрана',
-    'Баласи, в партии №5 разобраны слова 1, 101',
+    'Баласи, в партии №5 разобраны слова 1, 151',
   ])(
     'does not infer approval from questions, quotations or incomplete instructions: %s',
     (text) => {

@@ -13,6 +13,7 @@ import {
   WordReviewDecisionChange,
 } from './entities/word-review-decision.entity';
 import {
+  MAX_WORD_REVIEW_LIMIT,
   normalizeReviewWord,
   ReviewDecisionRequest,
   ReviewWordReference,
@@ -27,7 +28,7 @@ import {
 } from './word-review-schedule';
 
 export const DEFAULT_WORD_REVIEW_LIMIT = 10;
-export const MAX_WORD_REVIEW_LIMIT = 100;
+export { MAX_WORD_REVIEW_LIMIT };
 
 export interface WordReviewSendResult {
   status: 'sent' | 'no_target' | 'no_words' | 'paused' | 'not_due';
